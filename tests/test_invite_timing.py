@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from database import INVITE_AFTER_DAYS, SalonDB, UTC, db_time
+from database import INVITE_AFTER_DAYS, LOCAL_TZ, SalonDB, UTC, db_time
 from scheduler import process_pending
 
 
@@ -23,14 +23,18 @@ def completed_at(database, service_id, client_id, end):
     return cursor.lastrowid
 
 
+def daytime(hour: int = 12) -> datetime:
+    """Полдень по LOCAL_TZ — внутри разрешённого окна отправки в любом поясе."""
+    return datetime.now(LOCAL_TZ).replace(hour=hour, minute=0, second=0, microsecond=0)
+
+
 @pytest.mark.asyncio
 async def test_reinvite_at_exact_21_days_not_before(db):
     database, service_id, client_id = db
     assert database.get_master()["reinvite_days"] == INVITE_AFTER_DAYS == 21
-    end = datetime(2026, 12, 31, 20, 59, tzinfo=UTC)
+    target = daytime().astimezone(UTC)
+    end = target - timedelta(days=INVITE_AFTER_DAYS)
     booking_id = completed_at(database, service_id, client_id, end)
-    target = end + timedelta(days=INVITE_AFTER_DAYS)
-    assert target == datetime(2027, 1, 21, 20, 59, tzinfo=UTC)
     sent = []
 
     async def send(bot, booking):
@@ -43,11 +47,13 @@ async def test_reinvite_at_exact_21_days_not_before(db):
     assert sent == [booking_id]
 
 
-def test_reinvite_at_midnight_moscow(db):
+def test_reinvite_at_midnight_local(db):
     database, service_id, client_id = db
-    end = datetime(2026, 12, 31, 20, 59, 59, tzinfo=UTC)
+    # 21 день истекает в 23:59:59 локального времени — в списке должников
+    # запись появляется ровно в этот момент (отправку регулируют тихие часы).
+    end = datetime(2026, 12, 31, 23, 59, 59, tzinfo=LOCAL_TZ).astimezone(UTC)
     completed_at(database, service_id, client_id, end)
     target = end + timedelta(days=21)
-    assert target.astimezone().hour == 23  # UTC; в MSK следующая полночь — 21:00 UTC.
+    assert target.astimezone(LOCAL_TZ).hour == 23
     assert database.reinvites_due(target - timedelta(milliseconds=1)) == []
     assert len(database.reinvites_due(target)) == 1

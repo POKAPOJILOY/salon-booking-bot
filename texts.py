@@ -173,6 +173,15 @@ def day_summary(booking_count: int, free_count: int) -> str:
 
 
 WIDGET_HEADLINE = "💅 Пора обновить маникюр! ✨"
+BOOK_VIA_WEBAPP = "Запись ведётся в приложении: нажмите кнопку ниже, выберите услугу и удобное время."
+NO_SERVICES = "Сейчас нет доступных услуг для записи. Загляните позже — мастер обновит прайс."
+
+
+def reinvite_service_offline(service_name: str) -> str:
+    return (
+        f"{WIDGET_HEADLINE}\nУслуги «{service_name}» больше нет в прайсе, "
+        "но есть актуальные услуги — выберите удобное время."
+    )
 
 
 ASK_NAME += MENU_CANCEL_HINT

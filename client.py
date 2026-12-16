@@ -59,7 +59,7 @@ def menu_interruptible(handler):
         if text in {texts.CLIENT_BOOK, texts.CLIENT_BOOKINGS} and db is not None and await state.get_state() is not None:
             await state.clear()
             if text == texts.CLIENT_BOOK:
-                return await show_services(message, state, db)
+                return await open_booking(message, state, db)
             return await my_bookings(message, db)
         return await handler(message, state, *args, **kwargs)
     return wrapper
@@ -96,12 +96,33 @@ async def answer_or_edit(message, text: str, reply_markup, new_message: bool = F
 
 
 async def show_services(message, state: FSMContext, db: SalonDB, edit: bool = False) -> None:
-    await state.set_state(BookingStates.service)
     keyboard = services_keyboard(db)
+    if not keyboard.inline_keyboard:
+        await state.clear()
+        if isinstance(message, Message) and not edit:
+            await message.answer(texts.NO_SERVICES)
+        else:
+            await answer_or_edit(message, texts.NO_SERVICES, None)
+        return
+    await state.set_state(BookingStates.service)
     if edit:
         await answer_or_edit(message, texts.CHOOSE_SERVICE, keyboard)
     else:
         await message.answer(texts.CHOOSE_SERVICE, reply_markup=keyboard)
+
+
+async def open_booking(message, state: FSMContext, db: SalonDB, edit: bool = False) -> None:
+    # Единый вход: при настроенном Mini App запись идёт только через него,
+    # кнопочный диалог остаётся fallback без WEBAPP_PUBLIC_URL.
+    webapp_keyboard = start_webapp_keyboard()
+    if webapp_keyboard is None:
+        await show_services(message, state, db, edit=edit)
+        return
+    await state.clear()
+    if isinstance(message, Message):
+        await message.answer(texts.BOOK_VIA_WEBAPP, reply_markup=webapp_keyboard)
+    else:
+        await answer_or_edit(message, texts.BOOK_VIA_WEBAPP, webapp_keyboard)
 
 
 async def show_dates(message, state: FSMContext, db: SalonDB, new_message: bool = False) -> None:
@@ -145,23 +166,20 @@ async def client_start(message: Message, state: FSMContext, db: SalonDB, master_
     )
     webapp_keyboard = start_webapp_keyboard()
     if webapp_keyboard:
-        await message.answer(
-            f"{texts.WIDGET_HEADLINE}\n{texts.WIDGET_SUBTITLE}",
-            reply_markup=webapp_keyboard,
-        )
+        await message.answer(texts.BOOK_VIA_WEBAPP, reply_markup=webapp_keyboard)
 
 
 @menu_interruptible
 @router.message(F.text == texts.CLIENT_BOOK)
 async def start_booking_message(message: Message, state: FSMContext, db: SalonDB) -> None:
     await state.clear()
-    await show_services(message, state, db)
+    await open_booking(message, state, db)
 
 
 @router.callback_query(F.data == "book")
 async def start_booking(callback: CallbackQuery, state: FSMContext, db: SalonDB) -> None:
     await state.clear()
-    await show_services(callback.message, state, db, edit=True)
+    await open_booking(callback.message, state, db, edit=True)
     await callback.answer()
 
 

@@ -115,8 +115,14 @@ async function startClient(){
  try{
   if(S.invite){
    S.info=await api('/api/invite?token='+encodeURIComponent(S.invite));
-   S.service={id:S.info.service_id,name:S.info.service_name,price:S.info.price,duration_min:S.info.duration_min};
-   S.step='day';
+   if(S.info.service_active){
+    S.service={id:S.info.service_id,name:S.info.service_name,price:S.info.price,duration_min:S.info.duration_min};
+    S.step='day';
+   }else{
+    S.services=(await api('/api/services')).services;
+    if(!S.services.length){fail('Пока нет доступных услуг. Загляните позже!');return}
+    S.step='pick';
+   }
   }else{
    S.services=(await api('/api/services')).services;
    if(!S.services.length){fail('Пока нет доступных услуг. Загляните позже!');return}
@@ -126,9 +132,22 @@ async function startClient(){
 }
 function render(){
  if(S.step==='service')return renderServices();
+ if(S.step==='pick')return renderPick();
  if(S.step==='day')return renderDays();
  if(S.step==='slot')return renderSlots();
  if(S.step==='confirm')return renderConfirm();
+}
+function renderPick(){
+ header('💅 Пора обновить маникюр! ✨',
+  'Услуги «'+S.info.service_name+'» больше нет в прайсе — выберите актуальную услугу');
+ const list=el('div','grid');
+ S.services.forEach(s=>{
+  const b=el('button','chip',s.name+' · '+money(s.price)+' · '+s.duration_min+' мин');
+  b.style.width='100%';b.onclick=()=>{S.service=s;S.step='day';render()};
+  list.appendChild(b);
+ });
+ app.appendChild(list);
+ app.appendChild(el('p','trust','Имя и телефон подставим из прошлого визита'));
 }
 function renderServices(){
  header('💅 Запись на маникюр','Выберите услугу');
@@ -317,6 +336,10 @@ async def page(request: web.Request) -> web.Response:
     return web.Response(text=APP_HTML, content_type="text/html")
 
 
+async def favicon(request: web.Request) -> web.Response:
+    return web.Response(status=204)
+
+
 async def services_list(request: web.Request) -> web.Response:
     db: SalonDB = request.app[DB_KEY]
     return web.json_response({
@@ -376,6 +399,7 @@ async def invite_info(request: web.Request) -> web.Response:
         "service_name": old["service_name"],
         "price": old["price"],
         "duration_min": old["duration_min"],
+        "service_active": bool(old["is_active"]),
         "name": old["client_name"],
         "phone": old["phone"],
     })
@@ -538,6 +562,7 @@ def create_app(bot, db: SalonDB, master_id: int, bot_token: str) -> web.Applicat
     app[MASTER_ID_KEY] = master_id
     app[BOT_TOKEN_KEY] = bot_token
     app.router.add_get("/", page)
+    app.router.add_get("/favicon.ico", favicon)
     app.router.add_get("/app", page)
     app.router.add_get("/app/master", page)
     app.router.add_get("/api/services", services_list)

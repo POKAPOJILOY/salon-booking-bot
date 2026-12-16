@@ -1,10 +1,15 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
-from database import SalonDB, db_time, utc_now
+from database import LOCAL_TZ, SalonDB, UTC, db_time, utc_now
 from scheduler import process_pending
+
+
+def daytime_now() -> datetime:
+    """Полдень по LOCAL_TZ — приглашения разрешены вне зависимости от времени запуска тестов."""
+    return datetime.now(LOCAL_TZ).replace(hour=12, minute=0, second=0, microsecond=0).astimezone(UTC)
 
 
 class FakeBot:
@@ -58,7 +63,7 @@ async def test_reminders_are_caught_up_and_sent_exactly_once(db):
 async def test_reinvite_is_sent_once_after_21_days(db):
     database, service_id = db
     client_id = database.upsert_client(100, "Анна", "+79990000000")
-    now = utc_now()
+    now = daytime_now()
     visit_id = completed_visit(database, service_id, client_id, now - timedelta(days=21))
     sent = []
 
@@ -77,7 +82,7 @@ async def test_reinvite_skips_active_booking_and_opt_out(db):
     database, service_id = db
     active_client = database.upsert_client(100, "Анна", "+79990000000")
     opted_client = database.upsert_client(200, "Мария", "+79990000001")
-    now = utc_now()
+    now = daytime_now()
     completed_visit(database, service_id, active_client, now - timedelta(days=21))
     completed_visit(database, service_id, opted_client, now - timedelta(days=21))
     start = database.next_slots(service_id, limit=1, now=now)[0]

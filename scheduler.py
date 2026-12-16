@@ -1,12 +1,21 @@
 import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, time as day_time
 
 from aiogram.exceptions import TelegramForbiddenError
 
 import texts
-from database import SalonDB, utc_now
+from database import LOCAL_TZ, SalonDB, to_utc, utc_now
 from keyboards import booking_actions
+
+# Тихие часы: повторные приглашения клиентам отправляем только днём.
+REINVITE_SEND_START = day_time(10, 0)
+REINVITE_SEND_END = day_time(20, 0)
+
+
+def reinvite_send_allowed(now: datetime) -> bool:
+    local = to_utc(now).astimezone(LOCAL_TZ).time()
+    return REINVITE_SEND_START <= local < REINVITE_SEND_END
 
 
 async def send_reinvite(bot, booking, db: SalonDB) -> bool:
@@ -43,6 +52,11 @@ async def process_pending(
                 db.mark_reminder_sent(booking["id"], kind)
     sender = reinvite_sender or (lambda current_bot, row: send_reinvite(current_bot, row, db))
     for booking in db.reinvites_due(now):
+        # В тихие часы приглашение не отправляем и не помечаем: оно остаётся
+        # в списке должников и уйдёт в ближайшее разрешённое время.
+        # Демо-приглашения идут сразу — их запускает сам мастер.
+        if not booking["demo_mode"] and not reinvite_send_allowed(now):
+            continue
         try:
             sent = await sender(bot, booking)
         except TelegramForbiddenError:

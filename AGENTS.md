@@ -12,7 +12,8 @@ Telegram-бот записи к мастеру маникюра (aiogram 3 + SQL
 - `widget.py` — виджет записи/reinvite (Bot API 10.4 Widgets, по умолчанию выключен: WIDGETS_ENABLED=false).
 - `day_widget.py` — виджет «расписание дня» (компактный payload v3, лимит 1000 символов, кап 9 строк).
 - `keyboards.py`, `views.py`, `texts.py` — клавиатуры, тексты, рендер.
-- `scheduler.py`, `notifications.py` — напоминания и уведомления мастеру.
+- `scheduler.py`, `notifications.py` — напоминания и уведомления мастеру; повторные приглашения — только 10:00–20:00 по LOCAL_TZ (тихие часы), демо-приглашения вне окна.
+- `local_demo/` — локальный демо-запуск Mini App без поллинга: своя `demo.db`, StubBot, ссылки с подписанным initData. Не используется в проде.
 - `demo.py` — демо-режимы; `cleanup_demo_data` трогает только данные с меткой «(демо)».
 - `tests/` — pytest.
 

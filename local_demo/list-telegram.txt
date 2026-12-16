@@ -1,0 +1,4 @@
+api.telegram.org
+web.telegram.org
+telegram.org
+t.me

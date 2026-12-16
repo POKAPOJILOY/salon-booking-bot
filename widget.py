@@ -153,10 +153,17 @@ def widget_height(db: SalonDB, booking) -> int:
 
 
 async def send_reinvite_message(bot, db: SalonDB, booking) -> bool:
-    caption = (
-        f"{texts.WIDGET_HEADLINE}\n{booking['service_name']} · "
-        f"{texts.money(booking['price'])} — выберите удобное время"
-    )
+    if not db.list_services():
+        # Активных услуг нет — не обещаем запись. Приглашение не помечается
+        # отправленным и уйдёт, когда мастер снова включит услуги.
+        return False
+    if booking["is_active"]:
+        caption = (
+            f"{texts.WIDGET_HEADLINE}\n{booking['service_name']} · "
+            f"{texts.money(booking['price'])} — выберите удобное время"
+        )
+    else:
+        caption = texts.reinvite_service_offline(booking["service_name"])
     fallback = reinvite_fallback(booking["id"])
     if config.WEBAPP_PUBLIC_URL:
         await bot.send_message(

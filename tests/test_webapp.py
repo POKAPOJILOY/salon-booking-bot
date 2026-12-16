@@ -167,7 +167,9 @@ async def test_master_endpoints_reject_regular_client(env):
 @pytest.mark.asyncio
 async def test_master_day_view_matches_database(env):
     database, service_id, bot, app = env
-    day, start_time = first_slot(database, service_id)
+    # Завтрашний день детерминирован: свободные окна есть при любом времени запуска теста.
+    day = (utc_now().astimezone(LOCAL_TZ).date() + timedelta(days=1)).isoformat()
+    start_time = f"{local_time(database.available_slots(service_id, date_type.fromisoformat(day))[0].isoformat()):%H:%M}"
     client_id = database.upsert_client(CLIENT, "Анна", "+79990000000")
     database.create_booking(client_id, service_id, slot_datetime(day, start_time))
     client = await web_client(env)
@@ -337,3 +339,37 @@ async def test_reinvite_message_prefers_webapp_over_widget(monkeypatch):
     web_buttons = [button for row in markup.inline_keyboard for button in row if button.web_app]
     assert web_buttons and web_buttons[0].web_app.url.endswith(f"/app?invite={old_id}")
     database.close()
+
+
+@pytest.mark.asyncio
+async def test_invite_reports_disabled_service_and_rebooks_to_active_one(env):
+    database, service_id, bot, app = env
+    other_id = database.add_service("Педикюр", 2500, 90)
+    old_id = completed_visit(database, service_id)
+    database.set_service_active(service_id, False)
+    client = await web_client(env)
+    response = await client.get(f"/api/invite?token={old_id}", headers=client_headers())
+    assert response.status == 200
+    info = await response.json()
+    assert info["service_active"] is False
+    assert info["service_name"] == "Маникюр"
+    assert info["name"] == "Анна" and info["phone"] == "+79990000000"
+    # старая услуга недоступна для записи
+    day, start_time = first_slot(database, other_id)
+    response = await client.post("/api/booking", headers=client_headers(), json={
+        "service_id": service_id, "date": day, "time": start_time,
+        "invite_token": str(old_id), "name": "Анна", "phone": "+79990000000",
+    })
+    assert response.status == 400
+    # запись на актуальную услугу по тому же приглашению проходит как reinvite
+    response = await client.post("/api/booking", headers=client_headers(), json={
+        "service_id": other_id, "date": day, "time": start_time,
+        "invite_token": str(old_id), "name": "Анна", "phone": "+79990000000",
+    })
+    assert response.status == 200
+    data = await response.json()
+    booking = database.get_booking(data["booking"]["id"])
+    assert booking["source"] == "reinvite"
+    assert booking["reinvited_from_id"] == old_id
+    assert booking["service_id"] == other_id
+    await client.close()
