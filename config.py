@@ -13,3 +13,9 @@ DB_PATH = Path(os.getenv("DB_PATH", "salon.db"))
 WIDGETS_ENABLED = os.getenv("WIDGETS_ENABLED", "false").lower() == "true"
 WEBAPP_PUBLIC_URL = os.getenv("WEBAPP_PUBLIC_URL", "").rstrip("/")
 WEBAPP_PORT = int(os.getenv("WEBAPP_PORT", "80"))
+# Необязательное оформление шапки Mini App. Без них — нейтральный fallback.
+MASTER_DISPLAY_NAME = os.getenv("MASTER_DISPLAY_NAME", "").strip()
+MASTER_TAGLINE = os.getenv("MASTER_TAGLINE", "").strip()
+MASTER_PHOTO_URL = os.getenv("MASTER_PHOTO_URL", "").strip()
+if MASTER_PHOTO_URL and not MASTER_PHOTO_URL.startswith(("https://", "http://")):
+    MASTER_PHOTO_URL = ""

@@ -2,7 +2,7 @@ import asyncio
 import logging
 from datetime import datetime, time as day_time
 
-from aiogram.exceptions import TelegramForbiddenError
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 
 import texts
 from database import LOCAL_TZ, SalonDB, to_utc, utc_now
@@ -11,6 +11,11 @@ from keyboards import booking_actions
 # Тихие часы: повторные приглашения клиентам отправляем только днём.
 REINVITE_SEND_START = day_time(10, 0)
 REINVITE_SEND_END = day_time(20, 0)
+
+
+def _is_chat_not_found(exc: Exception) -> bool:
+    # Постоянная недоставляемость (например, клиент удалил чат): ретраи бессмысленны.
+    return isinstance(exc, TelegramBadRequest) and "chat not found" in str(exc).lower()
 
 
 def reinvite_send_allowed(now: datetime) -> bool:
@@ -34,9 +39,9 @@ async def process_pending(
     now = now or utc_now()
     completed = db.complete_visits(now)
     if completed:
-        from day_widget import refresh_open_day
+        from day_widget import safe_refresh_open_day
 
-        await refresh_open_day(bot, db, master_id)
+        await safe_refresh_open_day(bot, db, master_id)
     for kind, template in (("reminder24_sent", texts.REMINDER_24), ("reminder1_sent", texts.REMINDER_1)):
         for booking in db.due_reminders(kind, now):
             try:
@@ -46,8 +51,14 @@ async def process_pending(
                 )
             except TelegramForbiddenError:
                 db.set_reinvite_opt_out_by_tg(booking["tg_id"])
-            except Exception:
-                logging.exception("Не удалось отправить напоминание для записи %s", booking["id"])
+            except Exception as exc:
+                if _is_chat_not_found(exc):
+                    logging.warning(
+                        "Напоминание (%s) для записи %s недоставляемо: %s", kind, booking["id"], exc
+                    )
+                    db.mark_reminder_sent(booking["id"], kind)
+                else:
+                    logging.exception("Не удалось отправить напоминание для записи %s", booking["id"])
             else:
                 db.mark_reminder_sent(booking["id"], kind)
     sender = reinvite_sender or (lambda current_bot, row: send_reinvite(current_bot, row, db))
@@ -61,8 +72,17 @@ async def process_pending(
             sent = await sender(bot, booking)
         except TelegramForbiddenError:
             db.set_reinvite_opt_out_by_tg(booking["tg_id"])
-        except Exception:
-            logging.exception("Не удалось отправить приглашение для записи %s", booking["id"])
+        except Exception as exc:
+            if _is_chat_not_found(exc):
+                # Помечаем как обработанное, чтобы не слать каждую минуту;
+                # это не пользовательский отказ — opt_out не трогаем.
+                logging.warning(
+                    "Приглашение для записи %s недоставляемо: %s", booking["id"], exc
+                )
+                with db.transaction() as conn:
+                    conn.execute("UPDATE bookings SET reinvite_sent = 1 WHERE id = ?", (booking["id"],))
+            else:
+                logging.exception("Не удалось отправить приглашение для записи %s", booking["id"])
         else:
             if sent:
                 with db.transaction() as conn:

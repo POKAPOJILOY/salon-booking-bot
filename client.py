@@ -23,7 +23,7 @@ from keyboards import (
     times_keyboard,
 )
 from notifications import notify_master
-from day_widget import refresh_open_day
+from day_widget import safe_refresh_open_day
 
 router = Router()
 
@@ -48,7 +48,8 @@ async def client_menu_interrupt_middleware(handler, event, data):
 
 
 async def refresh_master_day(bot, db: SalonDB, master_id: int, booking) -> None:
-    await refresh_open_day(bot, db, master_id, texts.local_time(booking["start_at"]).date())
+    # Сбой обновления открытого дня не должен маскировать зафиксированное изменение.
+    await safe_refresh_open_day(bot, db, master_id, texts.local_time(booking["start_at"]).date())
 
 
 def menu_interruptible(handler):
@@ -82,6 +83,10 @@ def valid_name(value: str) -> bool:
 
 
 def valid_phone(value: str) -> bool:
+    value = value.strip()
+    # Привычные пробелы, скобки и дефисы; «+» только в начале; буквы запрещены.
+    if not re.fullmatch(r"\+?[\d\s()\-]+", value):
+        return False
     return 10 <= len(re.sub(r"\D", "", value)) <= 15
 
 
@@ -230,6 +235,12 @@ async def choose_service(callback: CallbackQuery, state: FSMContext, db: SalonDB
 
 @router.callback_query(F.data == "dates")
 async def back_to_dates(callback: CallbackQuery, state: FSMContext, db: SalonDB) -> None:
+    data = await state.get_data()
+    if not data.get("service_id"):
+        await state.clear()
+        await show_services(callback.message, state, db)
+        await callback.answer(texts.STALE_SCREEN)
+        return
     await show_dates(callback.message, state, db)
     await callback.answer()
 
@@ -237,6 +248,11 @@ async def back_to_dates(callback: CallbackQuery, state: FSMContext, db: SalonDB)
 @router.callback_query(F.data.startswith("date:"))
 async def choose_date(callback: CallbackQuery, state: FSMContext, db: SalonDB) -> None:
     data = await state.get_data()
+    if not data.get("service_id"):
+        await state.clear()
+        await show_services(callback.message, state, db)
+        await callback.answer(texts.STALE_SCREEN)
+        return
     day = date.fromisoformat(callback.data.split(":")[1])
     await state.update_data(day=day.isoformat())
     keyboard = times_keyboard(db, data["service_id"], day)
@@ -255,6 +271,11 @@ async def choose_date(callback: CallbackQuery, state: FSMContext, db: SalonDB) -
 async def choose_time(callback: CallbackQuery, state: FSMContext, db: SalonDB, bot, master_id: int) -> None:
     start_at = datetime.fromisoformat(callback.data.split(":", 1)[1])
     data = await state.get_data()
+    if not data.get("service_id"):
+        await state.clear()
+        await show_services(callback.message, state, db)
+        await callback.answer(texts.STALE_SCREEN)
+        return
     await state.update_data(start_at=start_at.isoformat())
     if data.get("reschedule_id"):
         try:
@@ -306,12 +327,17 @@ async def save_phone(message: Message, state: FSMContext, db: SalonDB) -> None:
 @router.callback_query(F.data == "confirm", BookingStates.confirm)
 async def confirm_booking(callback: CallbackQuery, state: FSMContext, db: SalonDB, bot, master_id: int) -> None:
     data = await state.get_data()
-    client_id = data.get("client_id") or db.upsert_client(
-        callback.from_user.id, data["name"], data["phone"]
-    )
+    if not all(data.get(key) for key in ("service_id", "start_at", "name", "phone")):
+        await state.clear()
+        await show_services(callback.message, state, db)
+        await callback.answer(texts.STALE_SCREEN)
+        return
+    # Клиент и бронь создаются одной транзакцией: при занятом слоте профиль не меняется.
     try:
-        booking_id = db.create_booking(
-            client_id,
+        booking_id = db.create_client_with_booking(
+            callback.from_user.id,
+            data["name"],
+            data["phone"],
             data["service_id"],
             datetime.fromisoformat(data["start_at"]),
             source=data.get("source", "link"),

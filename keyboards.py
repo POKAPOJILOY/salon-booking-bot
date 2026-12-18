@@ -18,19 +18,31 @@ def inline_keyboard(buttons: list[tuple[str, str]], columns: int = 1) -> InlineK
 
 
 def master_reply_menu() -> ReplyKeyboardMarkup:
-    labels = [
-        texts.MASTER_BOOKINGS, texts.MASTER_ADD,
-        texts.MASTER_BLOCK, texts.MASTER_SERVICES,
-        texts.MASTER_SCHEDULE, texts.MASTER_SETTINGS,
-        texts.MASTER_LINK, texts.MASTER_STATS,
-        texts.MASTER_DEMO,
-    ]
-    rows = [labels[index:index + 2] for index in range(0, len(labels), 2)]
+    # Три быстрые кнопки; остальные разделы — внутри панели мастера.
+    # Старые подписи из уже отправленных клавиатур обрабатываются как псевдонимы.
     return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text=label) for label in row] for row in rows],
+        keyboard=[
+            [KeyboardButton(text=texts.MASTER_PANEL), KeyboardButton(text=texts.MASTER_TODAY)],
+            [KeyboardButton(text=texts.MASTER_ADD)],
+        ],
         resize_keyboard=True,
         input_field_placeholder="Меню мастера",
     )
+
+
+def panel_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="Записи", callback_data="panel:bookings"),
+            InlineKeyboardButton(text="Расписание", callback_data="panel:schedule"),
+        ],
+        [
+            InlineKeyboardButton(text="Услуги", callback_data="panel:services"),
+            InlineKeyboardButton(text="Блокировки", callback_data="panel:blocks"),
+        ],
+        [InlineKeyboardButton(text="Новая запись", callback_data="panel:manual")],
+        [InlineKeyboardButton(text="Настройки", callback_data="panel:settings")],
+    ])
 
 
 def client_reply_menu() -> ReplyKeyboardMarkup:
@@ -82,14 +94,14 @@ def next_step_keyboard(scenario: str) -> InlineKeyboardMarkup:
 
 def services_keyboard(db: SalonDB) -> InlineKeyboardMarkup:
     return inline_keyboard([
-        (f"{service['name']} · {texts.money(service['price'])} · {service['duration_min']} мин", f"service:{service['id']}")
+        (f"{texts.short(service['name'], 12)} · {texts.money(service['price'])} · {service['duration_min']} мин", f"service:{service['id']}")
         for service in db.list_services()
     ])
 
 
 def dates_keyboard(db: SalonDB, service_id: int) -> InlineKeyboardMarkup:
     return inline_keyboard([
-        (texts.format_day(day), f"date:{day.isoformat()}")
+        (texts.format_day_short(day), f"date:{day.isoformat()}")
         for day in db.available_dates(service_id)
     ], columns=3)
 

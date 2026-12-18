@@ -48,4 +48,4 @@ async def test_shared_admin_edit_helper_replaces_uneditable_widget_message():
     callback = widget_callback("admin_edit_day:2")
     await edit_callback_message(callback, "Новый экран", None)
     callback.message.delete.assert_awaited_once()
-    callback.message.answer.assert_awaited_once_with("Новый экран", reply_markup=None)
+    callback.message.answer.assert_awaited_once_with("Новый экран", reply_markup=None, parse_mode="HTML")

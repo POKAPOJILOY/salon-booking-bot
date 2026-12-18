@@ -11,6 +11,7 @@ from urllib.parse import parse_qsl
 
 from aiohttp import web
 
+import config
 import texts
 from client import valid_name, valid_phone
 from database import LOCAL_TZ, SalonDB, SlotUnavailable, local_time, utc_now
@@ -26,268 +27,658 @@ MASTER_ID_KEY = web.AppKey("master_id")
 BOT_TOKEN_KEY = web.AppKey("bot_token")
 TG_USER_KEY = web.RequestKey("tg_user")
 
-APP_HTML = """<!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+APP_HTML = """
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark"><title>Запись на маникюр</title>
 <style>
-:root{color-scheme:light dark;--target:44px;--text:#573B47;--muted:#8B6A78;--accent:#B85C82;--pink:#F2C9D9;--chip-text:#5B3445;--sel:#A94C74;--sel-text:#FFF;--card:#FFF5F9;--line:rgba(139,106,120,.18);--bg:#FFF9FB}
-@media(prefers-color-scheme:dark){:root{--text:#F9EEF3;--muted:#D5B8C4;--accent:#E6A4BD;--pink:#714A5C;--chip-text:#FCEBF2;--sel:#D988A8;--sel-text:#24151C;--card:#3C2B33;--bg:#1F1B1E}}
+:root{color-scheme:light dark;--target:44px;
+--bg:#F6F1EA;--card:#FFFDF9;--text:#2C2420;--muted:#8B7C70;--accent:#7A2E3F;--accent-ink:#FFFDF9;
+--soft:#F1E4DE;--line:rgba(44,36,32,.14);--err:#A63A3A;--ok:#3E7A4E}
+@media(prefers-color-scheme:dark){:root{
+--bg:#1F1A17;--card:#2B241F;--text:#F0E7DD;--muted:#B4A397;--accent:#D8959F;--accent-ink:#2B161B;
+--soft:#3D2C30;--line:rgba(240,231,221,.16);--err:#E2908B;--ok:#9AC8A4}}
 *{box-sizing:border-box}
-body{margin:0;background:var(--tg-theme-bg-color,var(--bg));color:var(--tg-theme-text-color,var(--text));font-family:ui-rounded,system-ui,sans-serif;line-height:1.45}
-main{position:relative;overflow:hidden;min-height:100vh;padding:18px 16px 28px;background:linear-gradient(145deg,#F6DDE6,var(--tg-theme-bg-color,#FFF9FB))}
-@media(prefers-color-scheme:dark){main{background:linear-gradient(145deg,#5A414D,var(--tg-theme-bg-color,#1F1B1E))}}
-main::before,main::after{content:'';position:absolute;border-radius:50%;background:rgba(255,255,255,.3);pointer-events:none}
-main::before{width:130px;height:130px;right:-40px;top:-48px}main::after{width:150px;height:150px;left:-55px;bottom:-70px}
-@media(prefers-color-scheme:dark){main::before,main::after{background:rgba(230,164,189,.1)}}
-main>*{position:relative;z-index:1}
-h1{font-size:20px;line-height:1.25;margin:0 0 6px}
-.sub{font-size:13px;color:var(--muted);margin:0 0 14px}
-.grid{display:grid;gap:8px;margin:0 0 6px}
-.chips{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 6px}
-button{font:inherit;cursor:pointer;border:none}
-.chip{min-height:var(--target);padding:9px 16px;border:1px solid rgba(133,73,96,.16);border-radius:999px;background:var(--pink);color:var(--chip-text);font-weight:600;transition:transform .15s,background .15s}
-.chip:active{transform:scale(.96)}
-.chip:disabled{opacity:.4}
-.chip.on{background:var(--sel);color:var(--sel-text)}
-.chip.small{min-height:36px;padding:6px 12px;font-size:13px}
-.wd{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;margin:0 0 4px;text-align:center;font-size:12px;color:var(--muted)}
-.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;margin:0 0 8px}
-.cal .chip{padding:8px 2px;font-size:13px;border-radius:14px}
+body{margin:0;background:var(--tg-theme-bg-color,var(--bg));color:var(--tg-theme-text-color,var(--text));
+font-family:system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.45;-webkit-text-size-adjust:100%}
+main{max-width:430px;margin:0 auto;min-height:100vh;
+padding:calc(14px + env(safe-area-inset-top,0px)) 16px calc(20px + env(safe-area-inset-bottom,0px))}
+h1,h2,.serif{font-family:Georgia,"Times New Roman",serif;font-weight:600}
+h1{font-size:23px;line-height:1.25;margin:0}
+h2{font-size:19px;line-height:1.3;margin:0 0 4px}
+button{font:inherit;cursor:pointer;border:none;background:none;color:inherit}
+button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.muted{color:var(--muted)}.small{font-size:13px}
+.crumb{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin:0 0 4px}
+.sub{color:var(--muted);font-size:14px;margin:4px 0 0}
+/* шапка */
+.masthead{display:flex;align-items:center;gap:12px;margin:0 0 18px}
+.masthead img{width:52px;height:52px;border-radius:50%;object-fit:cover;flex:none}
+.masthead .t{min-width:0}
+/* навигация */
+.back{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:4px 0;margin:0 0 10px;
+color:var(--accent);font-weight:600;font-size:14px}
+.back svg{flex:none}
+/* карточки выбора */
+.list{display:grid;gap:10px;margin:14px 0 0}
+.opt{display:flex;align-items:center;gap:12px;width:100%;min-height:var(--target);text-align:left;
+background:var(--card);border:1.5px solid var(--line);border-radius:16px;padding:13px 14px;
+transition:border-color .15s,background .15s}
+.opt .grow{flex:1;min-width:0}
+.opt .name{font-weight:600;font-size:15px}
+.opt .meta{color:var(--muted);font-size:13px;margin:2px 0 0}
+.opt .when{font-family:Georgia,serif;font-size:17px;font-weight:600;white-space:nowrap}
+.opt .price{font-weight:700;white-space:nowrap;font-size:15px}
+.opt .mark{width:22px;height:22px;flex:none;border-radius:50%;border:1.5px solid var(--line);
+display:flex;align-items:center;justify-content:center}
+.opt .mark svg{display:none}
+.opt.on{border-color:var(--accent);background:var(--soft)}
+.opt.on .mark{border-color:var(--accent);background:var(--accent)}
+.opt.on .mark svg{display:block}
+/* календарь и время */
+.wd,.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}
+.wd{margin:14px 0 4px;text-align:center;font-size:11px;color:var(--muted);letter-spacing:.06em}
+.cal .cell{aspect-ratio:1;border-radius:12px;background:var(--card);border:1.5px solid var(--line);
+font-size:14px;font-weight:600;transition:background .15s}
+.cal .cell:disabled{opacity:.32;background:none;border-color:transparent}
+.cal .cell.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
 .cal .off{visibility:hidden}
-.back{background:none;color:var(--accent);font-weight:600;padding:6px 0;margin:0 0 8px;min-height:32px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin:0 0 12px}
-.card p{margin:0 0 6px}.card p:last-child{margin:0}
-.price{font-weight:700}
-label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
-input{width:100%;min-height:var(--target);padding:9px 14px;border:1px solid var(--line);border-radius:14px;background:var(--tg-theme-bg-color,#fff);color:inherit;font:inherit;font-size:16px}
-input:focus{outline:2px solid var(--accent)}
-.cta{width:100%;min-height:52px;margin:16px 0 0;border-radius:999px;background:var(--sel);color:var(--sel-text);font-size:16px;font-weight:700}
-.cta:disabled{opacity:.5}
-.err{color:#B4463F;font-size:13px;min-height:18px;margin:8px 0 0}
-@media(prefers-color-scheme:dark){.err{color:#E89B93}}
-.success{text-align:center;padding:46px 6px 20px}
-.success .icon{font-size:46px}
-.success h2{font-size:22px;margin:6px 0}
-.success p{margin:4px 0}
-.note{font-size:12px;color:var(--muted)}
-.trust{font-size:12px;color:var(--muted);text-align:center;margin:18px 0 0;padding-top:12px;border-top:1px solid var(--line)}
-.bk{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;width:100%;min-height:var(--target);padding:10px 12px;border:1px solid var(--line);border-radius:14px;background:var(--pink);color:var(--text);text-align:left}
-.bk.past{opacity:.55}
-.bk .t{font-weight:700;white-space:nowrap}
-.bk .who{font-weight:600}
-.bk .svc{font-size:12px;color:var(--muted)}
-.bk .pr{font-size:13px;font-weight:600;white-space:nowrap}
-.row{display:flex;align-items:center;min-height:var(--target);padding:9px 12px;border-radius:12px;background:var(--card);color:var(--muted);font-size:13px;margin:0 0 8px}
-.row.free{color:var(--text)}
-.items{display:grid;gap:8px}
-.nav{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin:0 0 14px}
-.confirmbar{margin:10px 0 0;display:flex;gap:8px}
-.danger{background:#B4463F;color:#fff;border-radius:999px;padding:9px 16px;min-height:var(--target);font-weight:600}
-.ghost{background:none;color:var(--muted);border-radius:999px;padding:9px 12px;min-height:var(--target)}
-.closed{text-align:center;padding:40px 0;color:var(--muted)}
-</style></head><body><main id="app"><h1>💅 Загружаем…</h1></main>
+.tgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:14px 0 0}
+.tgrid .cell{min-height:var(--target);border-radius:12px;background:var(--card);
+border:1.5px solid var(--line);font-size:15px;font-weight:600;font-family:Georgia,serif;transition:background .15s}
+.tgrid .cell.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+/* кнопки */
+.cta-zone{position:sticky;bottom:0;margin:18px -16px calc(-20px - env(safe-area-inset-bottom,0px));
+padding:12px 16px calc(12px + env(safe-area-inset-bottom,0px));
+background:linear-gradient(transparent,var(--bg) 45%)}
+.btn{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:50px;
+border-radius:14px;padding:12px 18px;font-weight:700;font-size:15px;transition:opacity .15s,transform .15s}
+.btn:active{transform:scale(.985)}
+.btn-primary{background:var(--accent);color:var(--accent-ink)}
+.btn-primary:disabled{opacity:.45;transform:none}
+.btn-ghost{border:1.5px solid var(--line);color:var(--text);background:var(--card);margin-top:8px}
+/* сводка и форма */
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 16px;margin:14px 0 0}
+.card .row{display:flex;justify-content:space-between;gap:12px;padding:5px 0;font-size:14px}
+.card .row .k{color:var(--muted)}
+.card .row .v{font-weight:600;text-align:right}
+.card .row.total{border-top:1px solid var(--line);margin-top:6px;padding-top:10px}
+.card .row.total .v{font-family:Georgia,serif;font-size:17px}
+label{display:block;font-size:13px;color:var(--muted);margin:12px 0 4px}
+input{width:100%;min-height:var(--target);padding:10px 14px;border:1.5px solid var(--line);border-radius:12px;
+background:var(--card);color:inherit;font:inherit;font-size:16px}
+input:focus{outline:2px solid var(--accent);outline-offset:0}
+.err{color:var(--err);font-size:13px;min-height:18px;margin:8px 0 0}
+/* состояния */
+.state{padding:44px 0;text-align:center}
+.state .ico{display:inline-flex;width:56px;height:56px;border-radius:50%;align-items:center;justify-content:center;
+background:var(--soft);color:var(--accent);margin:0 0 12px}
+.state h2{margin:0 0 6px}
+.state p{color:var(--muted);font-size:14px;margin:0 auto;max-width:300px}
+.spin{display:inline-block;width:20px;height:20px;border-radius:50%;vertical-align:-4px;margin-right:8px;
+border:2.5px solid var(--line);border-top-color:var(--accent);animation:rot 1s linear infinite}
+@keyframes rot{to{transform:rotate(360deg)}}
+.note{font-size:12px;color:var(--muted);text-align:center;margin:14px 0 0}
+/* мастер */
+.nav{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin:14px 0}
+.nav button{min-height:40px;border-radius:12px;background:var(--card);border:1.5px solid var(--line);
+font-size:13px;font-weight:600}
+.items{display:grid;gap:8px;margin-top:12px}
+.mrow{display:flex;align-items:center;gap:10px;min-height:var(--target);padding:10px 14px;border-radius:14px;
+background:var(--card);border:1.5px solid var(--line);font-size:14px;text-align:left;width:100%}
+.mrow .t{font-family:Georgia,serif;font-weight:700;white-space:nowrap}
+.mrow .grow{flex:1;min-width:0}.mrow .svc{font-size:12px;color:var(--muted)}
+.mrow.past{opacity:.55}
+.mrow.free{border-style:dashed;color:var(--ok)}
+.mrow.blk{border-style:dashed;color:var(--err)}
+.mrow.plain{color:var(--muted)}
+.nav button.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.confirmbar{display:flex;gap:8px;margin:0 0 4px}
+.confirmbar .btn{width:auto;min-height:var(--target);padding:9px 16px;font-size:14px}
+.danger{background:var(--err);color:#fff}
+@media(prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+</style></head><body><main id="app"><p class="muted" style="padding:40px 0;text-align:center"><span class="spin"></span>Загружаем…</p></main>
 <script>
 const app=document.getElementById('app');
 const initData=(new URLSearchParams(location.hash.slice(1))).get('tgWebAppData')||'';
 const params=new URLSearchParams(location.search);
 const masterMode=location.pathname.indexOf('master')>-1;
 const money=n=>new Intl.NumberFormat('ru-RU').format(n)+' ₽';
-const esc=(t)=>{const s=document.createElement('span');s.textContent=t;return s};
+const MASTER={name:'__MASTER_NAME__',tagline:'__MASTER_TAGLINE__',photo:'__MASTER_PHOTO__'};
 function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e}
+const SVG={
+ back:'<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M10 3L5 8l5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+ check:'<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2 6.5L5 9.5L10 2.5" stroke="#FFFDF9" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+ ok:'<svg width="30" height="30" viewBox="0 0 30 30" fill="none"><path d="M7 15.5L13 21.5L23 9" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+ cal:'<svg width="30" height="30" viewBox="0 0 30 30" fill="none"><rect x="4" y="6" width="22" height="20" rx="4" stroke="currentColor" stroke-width="2"/><path d="M4 12h22M10 3v5M20 3v5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+ warn:'<svg width="30" height="30" viewBox="0 0 30 30" fill="none"><path d="M15 9v8" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/><circle cx="15" cy="21.5" r="1.6" fill="currentColor"/><path d="M13.2 4.8L3.9 21a2.4 2.4 0 002 3.6h18.2a2.4 2.4 0 002-3.6L16.8 4.8a2.1 2.1 0 00-3.6 0z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>'
+};
 async function api(path,opts){
  opts=opts||{};opts.headers=Object.assign({'X-Telegram-Init-Data':initData},opts.headers||{});
  if(opts.body)opts.headers['Content-Type']='application/json';
  const r=await fetch(path,opts);let data={};try{data=await r.json()}catch(e){}
- if(!r.ok)throw new Error(data.error||('Ошибка '+r.status));
+ if(!r.ok){const err=new Error(data.error||('Ошибка '+r.status));err.code=data.code||'';throw err}
  return data;
 }
-function header(title,sub,back){
+function masthead(){
+ const wrap=el('div','masthead');
+ if(MASTER.photo){const img=document.createElement('img');img.src=MASTER.photo;img.alt='';wrap.appendChild(img)}
+ const t=el('div','t');
+ t.appendChild(el('h1','',MASTER.name));
+ if(MASTER.tagline)t.appendChild(el('p','sub',MASTER.tagline));
+ wrap.appendChild(t);
+ return wrap;
+}
+function header(crumb,title,sub,back){
  app.innerHTML='';
- if(back){const b=el('button','back','← Назад');b.onclick=back;app.appendChild(b)}
- app.appendChild(el('h1','',title));
+ app.appendChild(masthead());
+ if(back){const b=el('button','back');b.innerHTML=SVG.back+'Назад';b.onclick=back;app.appendChild(b)}
+ if(crumb)app.appendChild(el('p','crumb',crumb));
+ app.appendChild(el('h2','',title));
  if(sub)app.appendChild(el('p','sub',sub));
 }
-function fail(msg){app.innerHTML='';app.appendChild(el('h1','','💅'));app.appendChild(el('p','sub',msg))}
+function loading(crumb,title,back){
+ header(crumb,title,'',back);
+ const p=el('p','muted');p.innerHTML='<span class="spin"></span>Загружаем…';app.appendChild(p);
+}
+function loadError(msg,retry){
+ app.innerHTML='';app.appendChild(masthead());
+ const box=el('div','state');
+ const ico=el('span','ico');ico.innerHTML=SVG.warn;box.appendChild(ico);
+ box.appendChild(el('h2','','Не получилось загрузить'));
+ box.appendChild(el('p','',msg));
+ app.appendChild(box);
+ const b=el('button','btn btn-primary','Повторить');b.onclick=retry;
+ const zone=el('div','cta-zone');zone.appendChild(b);app.appendChild(zone);
+}
+function ctaZone(primary,secondary){
+ const zone=el('div','cta-zone');
+ zone.appendChild(primary);
+ if(secondary)zone.appendChild(secondary);
+ app.appendChild(zone);
+ return primary;
+}
+function primaryBtn(text,onclick){const b=el('button','btn btn-primary',text);b.onclick=onclick;return b}
+function ghostBtn(text,onclick){const b=el('button','btn btn-ghost',text);b.onclick=onclick;return b}
+function mark(){const m=el('span','mark');m.innerHTML=SVG.check;return m}
 
 /* ---------- клиент ---------- */
-const S={step:'service',invite:params.get('invite'),service:null,day:null,slot:null,info:null};
+const S={step:'service',invite:params.get('invite'),info:null,services:null,service:null,day:null,dayLabel:null,slot:null,booking:null,busy:false};
 async function startClient(){
  try{
   if(S.invite){
    S.info=await api('/api/invite?token='+encodeURIComponent(S.invite));
+   if(S.info.active_booking){S.booking=S.info.active_booking;S.step='already';render();return}
    if(S.info.service_active){
     S.service={id:S.info.service_id,name:S.info.service_name,price:S.info.price,duration_min:S.info.duration_min};
-    S.step='day';
+    S.step=S.info.windows.length?'windows':'nowindows';
    }else{
     S.services=(await api('/api/services')).services;
-    if(!S.services.length){fail('Пока нет доступных услуг. Загляните позже!');return}
-    S.step='pick';
+    S.step=S.services.length?'pick':'noservices';
    }
   }else{
    S.services=(await api('/api/services')).services;
-   if(!S.services.length){fail('Пока нет доступных услуг. Загляните позже!');return}
+   S.step=S.services.length?'service':'noservices';
   }
   render();
- }catch(e){fail(e.message)}
+ }catch(e){
+  if(S.invite&&e.message==='Приглашение недействительно')return renderBadInvite();
+  loadError(e.message,startClient);
+ }
 }
 function render(){
- if(S.step==='service')return renderServices();
- if(S.step==='pick')return renderPick();
- if(S.step==='day')return renderDays();
- if(S.step==='slot')return renderSlots();
- if(S.step==='confirm')return renderConfirm();
-}
-function renderPick(){
- header('💅 Пора обновить маникюр! ✨',
-  'Услуги «'+S.info.service_name+'» больше нет в прайсе — выберите актуальную услугу');
- const list=el('div','grid');
- S.services.forEach(s=>{
-  const b=el('button','chip',s.name+' · '+money(s.price)+' · '+s.duration_min+' мин');
-  b.style.width='100%';b.onclick=()=>{S.service=s;S.step='day';render()};
-  list.appendChild(b);
- });
- app.appendChild(list);
- app.appendChild(el('p','trust','Имя и телефон подставим из прошлого визита'));
+ ({service:renderServices,pick:renderPick,date:renderDays,time:renderSlots,confirm:renderConfirm,
+   windows:renderWindows,nowindows:renderNoWindows,noservices:renderNoServices,
+   success:renderSuccess,already:renderAlready}[S.step])();
 }
 function renderServices(){
- header('💅 Запись на маникюр','Выберите услугу');
- const list=el('div','grid');
+ header('Запись','Выберите услугу',MASTER.tagline?null:'Что делаем сегодня?');
+ const list=el('div','list');
  S.services.forEach(s=>{
-  const b=el('button','chip',s.name+' · '+money(s.price)+' · '+s.duration_min+' мин');
-  b.style.width='100%';b.onclick=()=>{S.service=s;S.step='day';render()};
+  const b=el('button','opt'+(S.service&&S.service.id===s.id?' on':''));
+  const grow=el('div','grow');
+  grow.appendChild(el('p','name',s.name));
+  grow.appendChild(el('p','meta',s.duration_min+' минут'));
+  b.appendChild(grow);b.appendChild(el('span','price',money(s.price)));b.appendChild(mark());
+  b.onclick=()=>{S.service=s;S.day=null;S.slot=null;render()};
   list.appendChild(b);
  });
  app.appendChild(list);
- app.appendChild(el('p','trust','Перенос и отмена — в один тап'));
+ const cta=primaryBtn('Продолжить',()=>{S.step='date';render()});
+ cta.disabled=!S.service;
+ ctaZone(cta);
+}
+function renderPick(){
+ header('Возвращение','Записаться снова',
+  'Услуги «'+S.info.service_name+'» больше нет в прайсе — выберите актуальную');
+ const list=el('div','list');
+ S.services.forEach(s=>{
+  const b=el('button','opt'+(S.service&&S.service.id===s.id?' on':''));
+  const grow=el('div','grow');
+  grow.appendChild(el('p','name',s.name));
+  grow.appendChild(el('p','meta',s.duration_min+' минут'));
+  b.appendChild(grow);b.appendChild(el('span','price',money(s.price)));b.appendChild(mark());
+  b.onclick=()=>{S.service=s;render()};
+  list.appendChild(b);
+ });
+ app.appendChild(list);
+ const cta=primaryBtn('Продолжить',()=>{S.step='date';render()});
+ cta.disabled=!S.service;
+ ctaZone(cta);
+}
+function renderWindows(){
+ header('Возвращение','Записаться снова',
+  S.service.name+' · '+money(S.service.price)+' · '+S.service.duration_min+' мин — ближайшие свободные окна:');
+ const list=el('div','list');
+ S.info.windows.forEach(w=>{
+  const b=el('button','opt'+(S.slot&&S.slot.start===w.start?' on':''));
+  b.appendChild(el('span','when',w.time));
+  const grow=el('div','grow');grow.appendChild(el('p','meta',w.label));b.appendChild(grow);
+  b.appendChild(mark());
+  b.onclick=()=>{S.slot={start:w.start,label:w.label,time:w.time};S.dayLabel=w.label;render()};
+  list.appendChild(b);
+ });
+ app.appendChild(list);
+ const cta=primaryBtn('Продолжить',()=>{S.step='confirm';render()});
+ cta.disabled=!S.slot;
+ ctaZone(cta,ghostBtn('Выбрать другое время',()=>{S.slot=null;S.step='date';render()}));
+}
+function renderNoWindows(){
+ app.innerHTML='';app.appendChild(masthead());
+ const box=el('div','state');
+ const ico=el('span','ico');ico.innerHTML=SVG.cal;box.appendChild(ico);
+ box.appendChild(el('h2','','Свободных окон нет'));
+ box.appendChild(el('p','','У услуги «'+S.service.name+'» нет свободных окон в ближайшие 14 дней. Можно посмотреть календарь или выбрать другую услугу.'));
+ app.appendChild(box);
+ ctaZone(
+  primaryBtn('Открыть календарь',()=>{S.step='date';render()}),
+  ghostBtn('Выбрать другую услугу',async()=>{
+   try{S.services=(await api('/api/services')).services;S.service=null;S.step='service';render()}
+   catch(e){loadError(e.message,renderNoWindows)}
+  }));
+}
+function renderNoServices(){
+ app.innerHTML='';app.appendChild(masthead());
+ const box=el('div','state');
+ const ico=el('span','ico');ico.innerHTML=SVG.cal;box.appendChild(ico);
+ box.appendChild(el('h2','','Пока нет доступных услуг'));
+ box.appendChild(el('p','','Мастер обновит прайс — загляните позже.'));
+ app.appendChild(box);
+}
+function renderBadInvite(){
+ app.innerHTML='';app.appendChild(masthead());
+ const box=el('div','state');
+ const ico=el('span','ico');ico.innerHTML=SVG.warn;box.appendChild(ico);
+ box.appendChild(el('h2','','Ссылка устарела'));
+ box.appendChild(el('p','','Это приглашение больше недействительно. Можно просто записаться заново — это займёт меньше минуты.'));
+ app.appendChild(box);
+ ctaZone(primaryBtn('Выбрать услугу',async()=>{
+  S.invite=null;S.info=null;
+  try{S.services=(await api('/api/services')).services;S.step=S.services.length?'service':'noservices';render()}
+  catch(e){loadError(e.message,renderBadInvite)}
+ }));
 }
 async function renderDays(){
- header(S.invite?'💅 Пора обновить маникюр! ✨':'📅 Выберите дату',
-  S.service.name+' · '+money(S.service.price),
-  S.invite?null:()=>{S.step='service';render()});
+ const back=S.invite?()=>{S.info.windows.length?(S.step='windows'):(S.step='nowindows');render()}
+  :()=>{S.step='service';render()};
+ loading('Шаг 2 из 4','Выберите дату',S.service?back:null);
+ if(S.service)app.querySelector('h2').after(el('p','sub',S.service.name+' · '+money(S.service.price)));
  try{
   const data=await api('/api/days?service_id='+S.service.id);
+  app.innerHTML='';
+  app.appendChild(masthead());
+  if(S.service){const b=el('button','back');b.innerHTML=SVG.back+'Назад';b.onclick=back;app.appendChild(b)}
+  app.appendChild(el('p','crumb','Шаг 2 из 4'));
+  app.appendChild(el('h2','','Выберите дату'));
+  app.appendChild(el('p','sub',S.service.name+' · '+money(S.service.price)));
   const open={};data.days.forEach(d=>open[d.date]=d.label);
   const wd=el('div','wd');['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].forEach(d=>wd.appendChild(el('span','',d)));
   const cal=el('div','cal');
-  let first=null,cells=[];
+  const cells=[];
   for(let i=0;i<14;i++){
    const d=new Date(data.today+'T00:00:00');d.setDate(d.getDate()+i);
    const iso=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
-   cells.push({iso:iso,day:d.getDate(),wd:(d.getDay()+6)%7,on:!!open[iso]});
+   cells.push({iso:iso,day:d.getDate(),wd:(d.getDay()+6)%7,on:!!open[iso],label:open[iso]});
   }
   for(let i=0;i<cells[0].wd;i++)cal.appendChild(el('span','off'));
   cells.forEach(c=>{
-   const b=el('button','chip',String(c.day));
-   if(!c.on){b.disabled=true}else{b.onclick=()=>{S.day=c.iso;S.step='slot';render()}}
+   const b=el('button','cell'+(S.day===c.iso?' on':''),String(c.day));
+   if(!c.on){b.disabled=true}else{b.onclick=()=>{S.day=c.iso;S.dayLabel=c.label;S.slot=null;renderDays()}}
    cal.appendChild(b);
   });
   app.appendChild(wd);app.appendChild(cal);
   if(!data.days.length)app.appendChild(el('p','sub','Ближайшие две недели заняты — загляните позже.'));
- }catch(e){app.appendChild(el('p','err',e.message))}
+  const cta=primaryBtn('Продолжить',()=>{S.step='time';render()});
+  cta.disabled=!S.day;
+  ctaZone(cta);
+ }catch(e){loadError(e.message,renderDays)}
 }
 async function renderSlots(){
- header('🕐 Выберите время',S.service.name+' · '+money(S.service.price),
-  ()=>{S.step='day';render()});
+ loading('Шаг 3 из 4','Выберите время',()=>{S.step='date';render()});
  try{
   const data=await api('/api/slots?service_id='+S.service.id+'&date='+S.day);
-  app.appendChild(el('p','sub',data.label));
-  const chips=el('div','chips');
+  app.innerHTML='';app.appendChild(masthead());
+  const b=el('button','back');b.innerHTML=SVG.back+'Назад';b.onclick=()=>{S.step='date';render()};
+  app.appendChild(b);
+  app.appendChild(el('p','crumb','Шаг 3 из 4'));
+  app.appendChild(el('h2','',data.label));
+  app.appendChild(el('p','sub',S.service.name+' · '+money(S.service.price)));
+  const grid=el('div','tgrid');
   data.slots.forEach(s=>{
-   const b=el('button','chip',s.time);
-   b.onclick=()=>{S.slot=s;S.step='confirm';render()};
-   chips.appendChild(b);
+   const c=el('button','cell'+(S.slot&&S.slot.time===s.time?' on':''),s.time);
+   c.onclick=()=>{S.slot={start:s.start,time:s.time};S.dayLabel=data.label;renderSlots()};
+   grid.appendChild(c);
   });
-  app.appendChild(chips);
-  if(!data.slots.length)app.appendChild(el('p','sub','На этот день свободного времени уже нет.'));
- }catch(e){app.appendChild(el('p','err',e.message))}
+  app.appendChild(grid);
+  if(!data.slots.length)app.appendChild(el('p','sub','На этот день свободного времени уже нет. Выберите другую дату.'));
+  const cta=primaryBtn('Продолжить',()=>{S.step='confirm';render()});
+  cta.disabled=!S.slot;
+  ctaZone(cta);
+ }catch(e){loadError(e.message,renderSlots)}
 }
 function renderConfirm(){
- header('✨ Проверьте детали','',()=>{S.step='slot';render()});
+ const back=S.invite&&!S.day?()=>{S.step=S.info.windows.length?'windows':'nowindows';render()}
+  :()=>{S.step='time';render()};
+ header('Шаг 4 из 4','Проверьте детали','',back);
  const card=el('div','card');
- card.appendChild(el('p','',S.service.name));
- card.appendChild(el('p','price',money(S.service.price)));
- card.appendChild(el('p','',S.slot.label+', '+S.slot.time));
+ function row(k,v){const r=el('div','row');r.appendChild(el('span','k',k));r.appendChild(el('span','v',v));card.appendChild(r)}
+ row('Услуга',S.service.name);
+ row('Дата',S.dayLabel||'');
+ row('Время',S.slot?S.slot.time:'');
+ const total=el('div','row total');total.appendChild(el('span','k','Стоимость'));
+ total.appendChild(el('span','v',money(S.service.price)));card.appendChild(total);
  app.appendChild(card);
  app.appendChild(el('label','','Ваше имя'));
- const name=el('input');name.value=(S.info&&S.info.name)||'';app.appendChild(name);
+ const name=el('input');name.value=(S.info&&S.info.name)||'';name.autocomplete='name';app.appendChild(name);
  app.appendChild(el('label','','Телефон'));
- const phone=el('input');phone.type='tel';phone.value=(S.info&&S.info.phone)||'';app.appendChild(phone);
+ const phone=el('input');phone.type='tel';phone.value=(S.info&&S.info.phone)||'';phone.autocomplete='tel';app.appendChild(phone);
  const err=el('p','err','');app.appendChild(err);
- const cta=el('button','cta','Записаться');
+ const cta=el('button','btn btn-primary','Подтвердить запись');
  cta.onclick=async()=>{
-  err.textContent='';cta.disabled=true;cta.textContent='Записываем…';
+  err.textContent='';
+  if(!name.value.trim()||!phone.value.trim()){err.textContent='Заполните имя и телефон.';return}
+  if(S.busy)return;S.busy=true;cta.disabled=true;cta.textContent='Записываем…';
+  const body={service_id:S.service.id,invite_token:S.invite||undefined,name:name.value,phone:phone.value};
+  if(S.slot&&S.slot.start){body.start=S.slot.start}else{body.date=S.day;body.time=S.slot.time}
   try{
-   const data=await api('/api/booking',{method:'POST',body:JSON.stringify({
-    service_id:S.service.id,date:S.day,time:S.slot.time,
-    invite_token:S.invite||undefined,name:name.value,phone:phone.value})});
-   renderSuccess(data.booking);
-  }catch(e){err.textContent=e.message;cta.disabled=false;cta.textContent='Записаться'}
+   const data=await api('/api/booking',{method:'POST',body:JSON.stringify(body)});
+   S.booking=data.booking;S.step='success';render();
+  }catch(e){
+   if(e.code==='slot_taken'){
+    S.slot=null;S.busy=false;
+    if(S.invite&&!S.day){
+     try{S.info=await api('/api/invite?token='+encodeURIComponent(S.invite));S.step=S.info.windows.length?'windows':'nowindows';render()}
+     catch(e2){loadError(e2.message,startClient)}
+    }else{S.step='time';render();setTimeout(()=>alertInline('Это время только что заняли — выберите другое.'),0)}
+   }else if(e.code==='active_booking'){
+    try{S.info=await api('/api/invite?token='+encodeURIComponent(S.invite||''))}catch(e2){}
+    if(S.info&&S.info.active_booking){S.booking=S.info.active_booking;S.step='already';render()}
+    else{err.textContent=e.message;cta.disabled=false;cta.textContent='Подтвердить запись'}
+   }else{
+    err.textContent=e.message;cta.disabled=false;cta.textContent='Подтвердить запись';
+   }
+   S.busy=false;
+  }
  };
- app.appendChild(cta);
- app.appendChild(el('p','trust','Перенос и отмена — в один тап'));
+ ctaZone(cta);
+ app.appendChild(el('p','note','Имя и телефон можно изменить — они нужны только для связи.'));
+ function alertInline(msg){const n=el('p','err',msg);app.insertBefore(n,app.firstChild)}
 }
-function renderSuccess(b){
- app.innerHTML='';
- const box=el('div','success');
- box.appendChild(el('div','icon','💅'));
+function bookingCard(parent,b){
+ const card=el('div','card');
+ function row(k,v){const r=el('div','row');r.appendChild(el('span','k',k));r.appendChild(el('span','v',v));card.appendChild(r)}
+ row('Услуга',b.service_name);
+ row('Дата',b.day_label);
+ row('Время',b.time);
+ if(b.price!==undefined)row('Стоимость',money(b.price));
+ parent.appendChild(card);
+}
+function renderSuccess(){
+ app.innerHTML='';app.appendChild(masthead());
+ const box=el('div','state');
+ const ico=el('span','ico');ico.innerHTML=SVG.ok;box.appendChild(ico);
  box.appendChild(el('h2','','Вы записаны!'));
- box.appendChild(el('p','',b.day_label+', '+b.time));
- box.appendChild(el('p','',b.service_name+' · '+money(b.price)));
- box.appendChild(el('p','note','Напомним за 24 часа'));
+ box.appendChild(el('p','','Напомним за 24 часа до визита.'));
  app.appendChild(box);
- app.appendChild(el('p','trust','Детали и кнопки переноса — в сообщении от бота'));
+ bookingCard(app,S.booking);
+ app.appendChild(el('p','note','Детали и кнопки переноса — в сообщении от бота.'));
+ if(window.Telegram&&window.Telegram.WebApp&&window.Telegram.WebApp.close){
+  ctaZone(primaryBtn('Готово',()=>window.Telegram.WebApp.close()));
+ }
+}
+function renderAlready(){
+ app.innerHTML='';app.appendChild(masthead());
+ const box=el('div','state');
+ const ico=el('span','ico');ico.innerHTML=SVG.cal;box.appendChild(ico);
+ box.appendChild(el('h2','','У вас уже есть запись'));
+ box.appendChild(el('p','','Чтобы перенести или отменить её, используйте кнопки в сообщении от бота.'));
+ app.appendChild(box);
+ bookingCard(app,S.booking);
 }
 
 /* ---------- мастер ---------- */
-const M={date:params.get('date'),data:null,selected:null};
+const M={date:params.get('date'),data:null,selected:null,confirmCancel:null,sheet:null,services:null,busy:false};
 async function loadDay(){
  try{
   M.data=await api('/api/day'+(M.date?'?date='+M.date:''));
-  M.date=M.data.date;M.selected=null;renderMaster();
- }catch(e){fail(e.message)}
+  M.date=M.data.date;M.selected=null;M.confirmCancel=null;M.sheet=null;renderMaster();
+ }catch(e){loadError(e.message,loadDay)}
 }
 function renderMaster(){
  const d=M.data;
- header('📅 '+d.title,d.summary);
+ app.innerHTML='';app.appendChild(masthead());
+ app.appendChild(el('p','crumb','Рабочий день'));
+ app.appendChild(el('h2','',d.title));
+ app.appendChild(el('p','sub',d.summary));
  const nav=el('div','nav');
- const prev=el('button','chip small','⬅ Вчера');prev.onclick=()=>{M.date=d.prev;loadDay()};
- const today=el('button','chip small','Сегодня');today.onclick=()=>{M.date=null;loadDay()};
- const next=el('button','chip small','Завтра ➡');next.onclick=()=>{M.date=d.next;loadDay()};
+ const prev=el('button','','← Вчера');prev.onclick=()=>{M.date=d.prev;loadDay()};
+ const today=el('button','','Сегодня');today.onclick=()=>{M.date=null;loadDay()};
+ const next=el('button','','Завтра →');next.onclick=()=>{M.date=d.next;loadDay()};
  nav.appendChild(prev);nav.appendChild(today);nav.appendChild(next);app.appendChild(nav);
- if(d.closed){app.appendChild(el('div','closed','Выходной день'));return}
+ if(d.closed){
+  const box=el('div','state');const ico=el('span','ico');ico.innerHTML=SVG.cal;box.appendChild(ico);
+  box.appendChild(el('h2','','Выходной день'));app.appendChild(box);return;
+ }
  const items=el('div','items');
  d.items.forEach(item=>{
   if(item.type==='booking'){
-   const b=el('button','bk'+(item.past?' past':''));
+   const b=el('button','mrow'+(item.past?' past':''));
    b.appendChild(el('span','t',item.start+'–'+item.end));
-   const who=el('span','');who.appendChild(el('span','who',item.client));who.appendChild(el('span','svc',' '+item.service));
-   b.appendChild(who);
-   const icon=item.source==='manual'?'📞':item.source==='reinvite'?'🔁':'📱';
-   b.appendChild(el('span','pr',icon+' '+item.price));
-   b.onclick=()=>{M.selected=M.selected===item.id?null:item.id;renderMaster()};
+   const grow=el('span','grow');
+   grow.appendChild(el('div','',item.client));
+   grow.appendChild(el('div','svc',item.service+' · '+item.duration_min+' мин'));
+   b.appendChild(grow);
+   b.appendChild(el('span','price',item.price));
+   b.onclick=()=>{M.sheet=null;M.confirmCancel=null;M.selected=M.selected==='b'+item.id?null:'b'+item.id;renderMaster()};
    items.appendChild(b);
-   if(M.selected===item.id){
+   if(M.selected==='b'+item.id)items.appendChild(bookingDetail(item));
+   return;
+  }
+  if(item.type==='free'){
+   const b=el('button','mrow free');
+   b.appendChild(el('span','grow','Свободно '+item.start+'–'+item.end));
+   b.appendChild(el('span','svc','записать / блок'));
+   b.onclick=()=>{openSheet(item)};
+   items.appendChild(b);
+   return;
+  }
+  if(item.type==='block'){
+   const b=el('button','mrow blk');
+   b.appendChild(el('span','grow',item.reason+' '+item.start+'–'+item.end));
+   b.onclick=()=>{M.sheet=null;M.confirmCancel=null;M.selected=M.selected==='x'+item.id?null:'x'+item.id;renderMaster()};
+   items.appendChild(b);
+   if(M.selected==='x'+item.id){
     const bar=el('div','confirmbar');
-    const yes=el('button','danger','❌ Отменить запись');
-    yes.onclick=()=>cancelBooking(item.id);
-    const no=el('button','ghost','Оставить');
+    const yes=el('button','btn danger','Удалить блок');
+    yes.onclick=()=>unblock(item.id);
+    const no=el('button','btn btn-ghost','Оставить');
     no.onclick=()=>{M.selected=null;renderMaster()};
     bar.appendChild(yes);bar.appendChild(no);items.appendChild(bar);
    }
    return;
   }
-  const row=el('div','row'+(item.type==='free'?' free':''));
-  if(item.type==='free')row.textContent='🟢 Свободно '+item.start+'–'+item.end;
-  else if(item.type==='break')row.textContent='🍽 Перерыв '+item.start+'–'+item.end;
-  else row.textContent='🚫 '+item.reason+' '+item.start+'–'+item.end;
+  const row=el('div','mrow plain');
+  row.textContent='Перерыв '+item.start+'–'+item.end;
   items.appendChild(row);
  });
+ if(!d.items.length)items.appendChild(el('p','sub','Записей нет — день свободен.'));
  app.appendChild(items);
- app.appendChild(el('p','trust',d.revenue));
+ if(M.sheet)app.appendChild(sheetCard());
+ app.appendChild(el('p','note',d.revenue));
+ const zone=el('div','cta-zone');
+ zone.appendChild(ghostBtn('Заблокировать время',()=>openSheet(null)));
+ app.appendChild(zone);
+}
+function bookingDetail(item){
+ const card=el('div','card');
+ function row(k,v){const r=el('div','row');r.appendChild(el('span','k',k));r.appendChild(el('span','v',v));card.appendChild(r)}
+ row('Клиент',item.client);
+ row('Телефон',item.phone);
+ row('Услуга',item.service+' · '+item.duration_min+' мин');
+ row('Время',M.data.title+', '+item.start+'–'+item.end);
+ const total=el('div','row total');total.appendChild(el('span','k','Цена'));
+ total.appendChild(el('span','v',item.price));card.appendChild(total);
+ if(M.confirmCancel===item.id){
+  card.appendChild(el('p','err','Отменить запись: '+item.client+', '+M.data.title+', '+item.start+'?'));
+  const bar=el('div','confirmbar');
+  const yes=el('button','btn danger','Да, отменить');
+  yes.onclick=()=>cancelBooking(item.id);
+  const no=el('button','btn btn-ghost','Оставить');
+  no.onclick=()=>{M.confirmCancel=null;renderMaster()};
+  bar.appendChild(yes);bar.appendChild(no);card.appendChild(bar);
+ }else{
+  const btn=el('button','btn btn-ghost','Отменить запись');
+  btn.style.marginTop='10px';
+  btn.onclick=()=>{M.confirmCancel=item.id;renderMaster()};
+  card.appendChild(btn);
+ }
+ return card;
+}
+function openSheet(win){
+ M.selected=null;M.confirmCancel=null;
+ M.sheet={win:win,mode:'book',serviceId:null,time:null,slots:null,err:'',
+  start:win?win.start:'',end:win?win.end:'',reason:'',name:'',phone:''};
+ renderMaster();
+ if(!M.services)loadSheetServices();
+}
+async function loadSheetServices(){
+ try{M.services=(await api('/api/services')).services}
+ catch(e){M.services=[]}
+ if(M.sheet)renderMaster();
+}
+async function loadSheetSlots(serviceId){
+ const sh=M.sheet;if(!sh)return;
+ sh.slots=null;sh.time=null;
+ try{
+  const data=await api('/api/slots?service_id='+serviceId+'&date='+M.date);
+  sh.slots=sh.win?data.slots.filter(s=>s.time>=sh.win.start&&s.time<sh.win.end):data.slots;
+ }catch(e){sh.slots=[]}
+ if(M.sheet===sh)renderMaster();
+}
+function sheetCard(){
+ const sh=M.sheet;
+ const card=el('div','card sheet');
+ card.appendChild(el('p','crumb',sh.win?('Окно '+sh.win.start+'–'+sh.win.end+' · '+M.data.title):'Блокировка · '+M.data.title));
+ const tabs=el('div','nav');tabs.style.gridTemplateColumns='1fr 1fr';tabs.style.margin='6px 0 4px';
+ const tb=el('button',sh.mode==='book'?'on':'','Записать клиента');
+ tb.onclick=()=>{sh.mode='book';sh.err='';renderMaster()};
+ const tl=el('button',sh.mode==='block'?'on':'','Заблокировать');
+ tl.onclick=()=>{sh.mode='block';sh.err='';renderMaster()};
+ tabs.appendChild(tb);tabs.appendChild(tl);card.appendChild(tabs);
+ if(sh.mode==='book')buildBookForm(card,sh);else buildBlockForm(card,sh);
+ const close=el('button','btn btn-ghost','Скрыть');
+ close.style.marginTop='8px';
+ close.onclick=()=>{M.sheet=null;renderMaster()};
+ card.appendChild(close);
+ return card;
+}
+function buildBookForm(card,sh){
+ if(!M.services){const p=el('p','muted');p.innerHTML='<span class="spin"></span>Загружаем…';card.appendChild(p);return}
+ if(!M.services.length){card.appendChild(el('p','sub','Нет активных услуг — добавьте их в меню бота.'));return}
+ const list=el('div','list');list.style.margin='8px 0 0';
+ M.services.forEach(s=>{
+  const b=el('button','opt'+(sh.serviceId===s.id?' on':''));
+  const grow=el('div','grow');
+  grow.appendChild(el('p','name',s.name));
+  grow.appendChild(el('p','meta',s.duration_min+' минут'));
+  b.appendChild(grow);b.appendChild(el('span','price',money(s.price)));b.appendChild(mark());
+  b.onclick=()=>{sh.serviceId=s.id;sh.err='';renderMaster();loadSheetSlots(s.id)};
+  list.appendChild(b);
+ });
+ card.appendChild(list);
+ if(sh.serviceId){
+  if(!sh.slots){const p=el('p','muted');p.innerHTML='<span class="spin"></span>Загружаем…';card.appendChild(p)}
+  else if(!sh.slots.length){card.appendChild(el('p','sub','В этом окне не осталось времени для выбранной услуги.'))}
+  else{
+   const grid=el('div','tgrid');
+   sh.slots.forEach(s=>{
+    const c=el('button','cell'+(sh.time===s.time?' on':''),s.time);
+    c.onclick=()=>{sh.time=s.time;renderMaster()};
+    grid.appendChild(c);
+   });
+   card.appendChild(grid);
+  }
+ }
+ card.appendChild(el('label','','Имя клиента'));
+ const name=el('input');name.value=sh.name||'';name.autocomplete='off';
+ name.oninput=()=>{sh.name=name.value};
+ card.appendChild(name);
+ card.appendChild(el('label','','Телефон'));
+ const phone=el('input');phone.type='tel';phone.value=sh.phone||'';phone.autocomplete='off';
+ phone.oninput=()=>{sh.phone=phone.value};
+ card.appendChild(phone);
+ card.appendChild(el('p','err',sh.err||''));
+ const cta=el('button','btn btn-primary','Подтвердить запись');
+ cta.style.marginTop='10px';
+ cta.disabled=!(sh.serviceId&&sh.time);
+ cta.onclick=()=>submitMasterBooking(name.value,phone.value);
+ card.appendChild(cta);
+}
+function buildBlockForm(card,sh){
+ card.appendChild(el('label','','Начало'));
+ const start=el('input');start.type='time';start.value=sh.start;card.appendChild(start);
+ card.appendChild(el('label','','Конец'));
+ const end=el('input');end.type='time';end.value=sh.end;card.appendChild(end);
+ card.appendChild(el('label','','Причина (необязательно)'));
+ const reason=el('input');reason.value=sh.reason||'';card.appendChild(reason);
+ card.appendChild(el('p','err',sh.err||''));
+ const cta=el('button','btn btn-primary','Заблокировать');
+ cta.style.marginTop='10px';
+ cta.onclick=()=>submitBlock(start.value,end.value,reason.value);
+ card.appendChild(cta);
+}
+async function submitMasterBooking(name,phone){
+ const sh=M.sheet;if(!sh||M.busy)return;
+ sh.name=name;sh.phone=phone;
+ if(!name.trim()||!phone.trim()){sh.err='Заполните имя и телефон.';renderMaster();return}
+ M.busy=true;
+ try{
+  await api('/api/day/booking',{method:'POST',body:JSON.stringify({
+   service_id:sh.serviceId,date:M.date,time:sh.time,name:name,phone:phone})});
+  M.busy=false;M.sheet=null;await loadDay();
+ }catch(e){
+  M.busy=false;sh.err=e.message;
+  if(e.code==='slot_taken'){renderMaster();loadSheetSlots(sh.serviceId)}
+  else renderMaster();
+ }
+}
+async function submitBlock(start,end,reason){
+ const sh=M.sheet;if(!sh||M.busy)return;
+ if(!start||!end){sh.err='Укажите начало и конец.';renderMaster();return}
+ M.busy=true;
+ try{
+  await api('/api/day/block',{method:'POST',body:JSON.stringify({date:M.date,start:start,end:end,reason:reason})});
+  M.busy=false;M.sheet=null;await loadDay();
+ }catch(e){M.busy=false;sh.err=e.message;renderMaster()}
+}
+async function unblock(id){
+ try{await api('/api/day/unblock',{method:'POST',body:JSON.stringify({block_id:id})});await loadDay()}
+ catch(e){loadError(e.message,loadDay)}
 }
 async function cancelBooking(id){
  try{await api('/api/day/cancel',{method:'POST',body:JSON.stringify({booking_id:id})});await loadDay()}
- catch(e){fail(e.message)}
+ catch(e){loadError(e.message,loadDay)}
 }
 
 if(masterMode){loadDay()}else{startClient()}
@@ -322,18 +713,34 @@ def validate_init_data(init_data: str, bot_token: str, max_age: int = MAX_INIT_D
 async def auth_middleware(request: web.Request, handler):
     if not request.path.startswith("/api/"):
         return await handler(request)
-    init_data = request.headers.get("X-Telegram-Init-Data", "") or request.query.get("init_data", "")
+    # Подпись принимаем только заголовком: initData в URL попадает в логи и историю.
+    init_data = request.headers.get("X-Telegram-Init-Data", "")
     user = validate_init_data(init_data, request.app[BOT_TOKEN_KEY])
     if not user or not user.get("id"):
-        raise web.HTTPUnauthorized(text="Недействительные данные Telegram")
+        return web.json_response({"error": "Недействительные данные Telegram"}, status=401)
     if (request.path == "/api/day" or request.path.startswith("/api/day/")) and user["id"] != request.app[MASTER_ID_KEY]:
-        raise web.HTTPForbidden(text="Этот раздел доступен только мастеру")
+        return web.json_response({"error": "Этот раздел доступен только мастеру"}, status=403)
     request[TG_USER_KEY] = user
     return await handler(request)
 
 
+def render_page_html() -> str:
+    # Плейсхолдеры лежат в JS-строках внутри <script>: экранируем как JS,
+    # а не как HTML (сущности в <script> не декодируются).
+    def js(value: str) -> str:
+        return json.dumps(value, ensure_ascii=False).replace("</", "<\\/")
+
+    name = config.MASTER_DISPLAY_NAME or "Частный мастер маникюра"
+    return (
+        APP_HTML
+        .replace("'__MASTER_NAME__'", js(name))
+        .replace("'__MASTER_TAGLINE__'", js(config.MASTER_TAGLINE))
+        .replace("'__MASTER_PHOTO__'", js(config.MASTER_PHOTO_URL))
+    )
+
+
 async def page(request: web.Request) -> web.Response:
-    return web.Response(text=APP_HTML, content_type="text/html")
+    return web.Response(text=render_page_html(), content_type="text/html")
 
 
 async def favicon(request: web.Request) -> web.Response:
@@ -393,13 +800,35 @@ async def invite_info(request: web.Request) -> web.Response:
     except ValueError:
         old = None
     if not old or old["status"] != "done" or old["tg_id"] != user["id"]:
-        raise web.HTTPForbidden(text="Приглашение недействительно")
+        return web.json_response({"error": "Приглашение недействительно"}, status=403)
+    windows = []
+    if old["is_active"]:
+        for slot in db.next_slots(old["service_id"], limit=4, days=14):
+            local = local_time(slot.isoformat())
+            windows.append({
+                "start": slot.isoformat(),
+                "time": f"{local:%H:%M}",
+                "label": texts.format_day(local.date()),
+            })
+    active = db.active_booking_for_client(old["client_id"])
+    active_booking = None
+    if active:
+        current = db.get_booking(active["id"])
+        local = local_time(current["start_at"])
+        active_booking = {
+            "service_name": current["service_name"],
+            "day_label": texts.format_day(local.date()),
+            "time": f"{local:%H:%M}",
+            "price": current["price"],
+        }
     return web.json_response({
         "service_id": old["service_id"],
         "service_name": old["service_name"],
         "price": old["price"],
         "duration_min": old["duration_min"],
         "service_active": bool(old["is_active"]),
+        "windows": windows,
+        "active_booking": active_booking,
         "name": old["client_name"],
         "phone": old["phone"],
     })
@@ -413,8 +842,14 @@ async def booking_create(request: web.Request) -> web.Response:
     try:
         data = await request.json()
         service_id = int(data["service_id"])
-        day = date.fromisoformat(data["date"])
-        start = datetime.combine(day, day_time.fromisoformat(data["time"]), LOCAL_TZ)
+        if data.get("start"):
+            # Готовое окно из приглашения: ISO с часовым поясом, сервер сам сверит доступность.
+            start = datetime.fromisoformat(str(data["start"]))
+            if start.tzinfo is None:
+                raise ValueError("Время должно содержать часовой пояс")
+        else:
+            day = date.fromisoformat(data["date"])
+            start = datetime.combine(day, day_time.fromisoformat(data["time"]), LOCAL_TZ)
     except (ValueError, KeyError, TypeError):
         raise web.HTTPBadRequest(text="Некорректные данные записи")
 
@@ -428,9 +863,11 @@ async def booking_create(request: web.Request) -> web.Response:
         except ValueError:
             old = None
         if not old or old["status"] != "done" or old["tg_id"] != user["id"]:
-            raise web.HTTPForbidden(text="Приглашение недействительно")
+            return web.json_response({"error": "Приглашение недействительно"}, status=403)
         if db.active_booking_for_client(old["client_id"]):
-            return web.json_response({"error": "У вас уже есть активная запись"}, status=409)
+            return web.json_response(
+                {"error": "У вас уже есть активная запись", "code": "active_booking"}, status=409
+            )
         name = name or old["client_name"]
         phone = phone or old["phone"]
         source, reinvited_from_id = "reinvite", old["id"]
@@ -440,24 +877,32 @@ async def booking_create(request: web.Request) -> web.Response:
         return web.json_response({"error": texts.INVALID_NAME}, status=400)
     if not valid_phone(phone):
         return web.json_response({"error": texts.INVALID_PHONE}, status=400)
-    client_id = db.upsert_client(user["id"], name, phone)
+    # Клиент и бронь — одна транзакция: при занятом слоте профиль не изменяется.
     try:
-        booking_id = db.create_booking(
-            client_id, service_id, start, source=source, reinvited_from_id=reinvited_from_id
+        booking_id = db.create_client_with_booking(
+            user["id"], name, phone, service_id, start,
+            source=source, reinvited_from_id=reinvited_from_id,
         )
     except SlotUnavailable:
-        return web.json_response({"error": texts.SLOT_TAKEN}, status=409)
+        return web.json_response({"error": texts.SLOT_TAKEN, "code": "slot_taken"}, status=409)
     except ValueError:
         return web.json_response({"error": "Не удалось создать запись"}, status=400)
 
+    # Бронь зафиксирована: сбой любого уведомления не должен превращать успех в ошибку.
     booking = db.get_booking(booking_id)
-    await bot.send_message(
-        booking["tg_id"], texts.confirmation(booking), reply_markup=booking_actions(booking_id)
-    )
-    await notify_master(bot, master_id, booking)
-    from day_widget import refresh_open_day
+    try:
+        await bot.send_message(
+            booking["tg_id"], texts.confirmation(booking), reply_markup=booking_actions(booking_id)
+        )
+    except Exception:
+        logging.exception("Не удалось отправить клиенту подтверждение записи %s", booking_id)
+    try:
+        await notify_master(bot, master_id, booking)
+    except Exception:
+        logging.exception("Не удалось уведомить мастера о записи %s", booking_id)
+    from day_widget import safe_refresh_open_day
 
-    await refresh_open_day(bot, db, master_id, local_time(booking["start_at"]).date())
+    await safe_refresh_open_day(bot, db, master_id, local_time(booking["start_at"]).date())
     local = local_time(booking["start_at"])
     return web.json_response({
         "ok": True,
@@ -489,6 +934,7 @@ def master_day_payload(db: SalonDB, day: date, now: datetime | None = None) -> d
                 "type": "booking", "id": booking["id"],
                 "start": f"{start_local:%H:%M}", "end": f"{end_local:%H:%M}",
                 "client": booking["client_name"], "service": booking["service_name"],
+                "phone": booking["phone"], "duration_min": booking["duration_min"],
                 "price": texts.money(booking["price"]), "source": booking["source"],
                 "past": end_local <= now,
             })
@@ -504,7 +950,8 @@ def master_day_payload(db: SalonDB, day: date, now: datetime | None = None) -> d
         ).fetchall()
         for block in blocks:
             items.append({
-                "type": "block", "start": block["start_time"], "end": block["end_time"],
+                "type": "block", "id": block["id"],
+                "start": block["start_time"], "end": block["end_time"],
                 "reason": block["reason"] or "Блок",
             })
         items.sort(key=lambda item: item["start"])
@@ -549,9 +996,78 @@ async def day_cancel(request: web.Request) -> web.Response:
             await bot.send_message(booking["tg_id"], texts.ADMIN_CLIENT_CANCELLED)
         except Exception:
             logging.exception("Не удалось уведомить клиента об отмене записи %s", booking_id)
-    from day_widget import refresh_open_day
+    from day_widget import safe_refresh_open_day
 
-    await refresh_open_day(bot, db, master_id, local_time(booking["start_at"]).date())
+    await safe_refresh_open_day(bot, db, master_id, local_time(booking["start_at"]).date())
+    return web.json_response({"ok": True})
+
+
+async def day_booking(request: web.Request) -> web.Response:
+    """Ручная запись клиента мастером из свободного окна."""
+    db: SalonDB = request.app[DB_KEY]
+    bot = request.app[BOT_KEY]
+    master_id = request.app[MASTER_ID_KEY]
+    try:
+        data = await request.json()
+        service_id = int(data["service_id"])
+        day = date.fromisoformat(data["date"])
+        start = datetime.combine(day, day_time.fromisoformat(data["time"]), LOCAL_TZ)
+    except (ValueError, KeyError, TypeError):
+        raise web.HTTPBadRequest(text="Некорректные данные записи")
+    name = (data.get("name") or "").strip()
+    phone = (data.get("phone") or "").strip()
+    if not valid_name(name):
+        return web.json_response({"error": texts.INVALID_NAME}, status=400)
+    if not valid_phone(phone):
+        return web.json_response({"error": texts.INVALID_PHONE}, status=400)
+    # Клиент и бронь — одна транзакция: при занятом слоте клиент не остаётся без записи.
+    try:
+        booking_id = db.create_client_with_booking(
+            None, name, phone, service_id, start, source="manual"
+        )
+    except SlotUnavailable:
+        return web.json_response({"error": texts.SLOT_TAKEN, "code": "slot_taken"}, status=409)
+    except ValueError:
+        return web.json_response({"error": "Не удалось создать запись"}, status=400)
+    from day_widget import safe_refresh_open_day
+
+    await safe_refresh_open_day(bot, db, master_id, day)
+    booking = db.get_booking(booking_id)
+    return web.json_response({"ok": True, "booking_id": booking_id, "client": booking["client_name"]})
+
+
+async def day_block(request: web.Request) -> web.Response:
+    """Блокировка интервала времени — та же db.add_block, что и в Telegram-меню."""
+    db: SalonDB = request.app[DB_KEY]
+    bot = request.app[BOT_KEY]
+    master_id = request.app[MASTER_ID_KEY]
+    try:
+        data = await request.json()
+        day = date.fromisoformat(data["date"])
+        reason = (data.get("reason") or "").strip() or None
+        block_id = db.add_block(day, str(data["start"]), str(data["end"]), reason)
+    except (KeyError, TypeError):
+        raise web.HTTPBadRequest(text="Некорректные данные блокировки")
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    from day_widget import safe_refresh_open_day
+
+    await safe_refresh_open_day(bot, db, master_id, day)
+    return web.json_response({"ok": True, "block_id": block_id})
+
+
+async def day_unblock(request: web.Request) -> web.Response:
+    db: SalonDB = request.app[DB_KEY]
+    bot = request.app[BOT_KEY]
+    master_id = request.app[MASTER_ID_KEY]
+    try:
+        data = await request.json()
+        block = db.delete_block(int(data["block_id"]))
+    except (ValueError, KeyError, TypeError):
+        return web.json_response({"error": "Блок не найден"}, status=404)
+    from day_widget import safe_refresh_open_day
+
+    await safe_refresh_open_day(bot, db, master_id, date.fromisoformat(block["date"]))
     return web.json_response({"ok": True})
 
 
@@ -572,6 +1088,9 @@ def create_app(bot, db: SalonDB, master_id: int, bot_token: str) -> web.Applicat
     app.router.add_post("/api/booking", booking_create)
     app.router.add_get("/api/day", day_view)
     app.router.add_post("/api/day/cancel", day_cancel)
+    app.router.add_post("/api/day/booking", day_booking)
+    app.router.add_post("/api/day/block", day_block)
+    app.router.add_post("/api/day/unblock", day_unblock)
     return app
 
 

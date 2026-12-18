@@ -15,6 +15,23 @@ class SlotUnavailable(ValueError):
     pass
 
 
+# Единые границы параметров услуги: используются Telegram-меню, Mini App и БД.
+SERVICE_NAME_MAX = 100
+PRICE_MIN = 0
+PRICE_MAX = 1_000_000
+DURATION_MIN = 5
+DURATION_MAX = 720
+
+
+def validate_service_params(name: str, price: int, duration_min: int) -> None:
+    if not name.strip() or len(name.strip()) > SERVICE_NAME_MAX:
+        raise ValueError(f"Название услуги: 1–{SERVICE_NAME_MAX} символов")
+    if not PRICE_MIN <= price <= PRICE_MAX:
+        raise ValueError(f"Цена должна быть от {PRICE_MIN} до {PRICE_MAX} ₽")
+    if not DURATION_MIN <= duration_min <= DURATION_MAX:
+        raise ValueError(f"Длительность должна быть от {DURATION_MIN} до {DURATION_MAX} минут")
+
+
 def utc_now() -> datetime:
     return datetime.now(UTC)
 
@@ -152,8 +169,7 @@ class SalonDB:
             )
 
     def add_service(self, name: str, price: int, duration_min: int) -> int:
-        if not name.strip() or price < 0 or duration_min <= 0:
-            raise ValueError("Некорректные параметры услуги")
+        validate_service_params(name, price, duration_min)
         with self.transaction() as conn:
             cursor = conn.execute(
                 "INSERT INTO services(master_id, name, price, duration_min) VALUES (?, ?, ?, ?)",
@@ -187,6 +203,16 @@ class SalonDB:
             raise ValueError("День недели должен быть от 0 до 6")
         if bool(break_start) != bool(break_end):
             raise ValueError("Нужны обе границы перерыва")
+        if is_working:
+            if time.fromisoformat(work_start) >= time.fromisoformat(work_end):
+                raise ValueError("Начало рабочего дня должно быть раньше конца")
+            if break_start and break_end:
+                pause_start = time.fromisoformat(break_start)
+                pause_end = time.fromisoformat(break_end)
+                if pause_start >= pause_end:
+                    raise ValueError("Начало перерыва должно быть раньше конца")
+                if pause_start < time.fromisoformat(work_start) or pause_end > time.fromisoformat(work_end):
+                    raise ValueError("Перерыв должен быть внутри рабочего дня")
         with self.transaction() as conn:
             conn.execute(
                 """
@@ -216,11 +242,76 @@ class SalonDB:
             (self.master_id,),
         ).fetchall()
 
+    def schedule_conflicts(
+        self,
+        weekday: int,
+        is_working: bool,
+        work_start: str,
+        work_end: str,
+        break_start: str | None = None,
+        break_end: str | None = None,
+        now: datetime | None = None,
+    ) -> list[sqlite3.Row]:
+        """Будущие активные записи, которые станут недействительными при новом
+        расписании дня недели. Прошедшие, завершённые и отменённые не считаются."""
+        now = now or utc_now()
+        rows = self.conn.execute(
+            """
+            SELECT b.*, s.name AS service_name, s.price, s.duration_min,
+                   c.tg_id, c.name AS client_name, c.phone
+            FROM bookings b
+            JOIN services s ON s.id = b.service_id
+            JOIN clients c ON c.id = b.client_id
+            WHERE b.master_id = ? AND b.status = 'active' AND b.start_at >= ?
+            ORDER BY b.start_at
+            """,
+            (self.master_id, db_time(to_utc(now))),
+        ).fetchall()
+        conflicts = []
+        for row in rows:
+            start_local = local_time(row["start_at"])
+            if start_local.weekday() != weekday:
+                continue
+            end_local = local_time(row["end_at"])
+            day = start_local.date()
+            conflict = not is_working
+            if not conflict:
+                day_start = datetime.combine(day, time.fromisoformat(work_start), LOCAL_TZ)
+                day_end = datetime.combine(day, time.fromisoformat(work_end), LOCAL_TZ)
+                conflict = start_local < day_start or end_local > day_end
+            if not conflict and break_start and break_end:
+                pause_start = datetime.combine(day, time.fromisoformat(break_start), LOCAL_TZ)
+                pause_end = datetime.combine(day, time.fromisoformat(break_end), LOCAL_TZ)
+                conflict = start_local < pause_end and pause_start < end_local
+            if conflict:
+                conflicts.append(row)
+        return conflicts
+
     def add_block(self, day: date, start_time: str, end_time: str, reason: str | None = None) -> int:
         start = time.fromisoformat(start_time)
         end = time.fromisoformat(end_time)
         if start >= end:
             raise ValueError("Конец блокировки должен быть позже начала")
+        block_start = datetime.combine(day, start, LOCAL_TZ)
+        block_end = datetime.combine(day, end, LOCAL_TZ)
+        conflict = self.conn.execute(
+            """
+            SELECT b.start_at, b.end_at, c.name AS client_name
+            FROM bookings b JOIN clients c ON c.id = b.client_id
+            WHERE b.master_id = ? AND b.status = 'active'
+              AND b.start_at < ? AND b.end_at > ?
+            ORDER BY b.start_at LIMIT 1
+            """,
+            (self.master_id, db_time(block_end), db_time(block_start)),
+        ).fetchone()
+        if conflict:
+            local_start = local_time(conflict["start_at"])
+            local_end = local_time(conflict["end_at"])
+            raise ValueError(
+                "На это время есть запись: "
+                f"{conflict['client_name']}, {local_start:%d.%m %H:%M}–{local_end:%H:%M}. "
+                "Сначала перенесите или отмените её."
+            )
         with self.transaction() as conn:
             cursor = conn.execute(
                 "INSERT INTO blocks(master_id, date, start_time, end_time, reason) VALUES (?, ?, ?, ?, ?)",
@@ -341,6 +432,9 @@ class SalonDB:
         work_end = datetime.combine(start_local.date(), time.fromisoformat(schedule["work_end"]), LOCAL_TZ)
         if start_local < work_start or end_local > work_end:
             return False
+        # Слот обязан лежать на сетке available_slots: от work_start с шагом мастера.
+        if (start_local - work_start) % timedelta(minutes=master["slot_step_min"]):
+            return False
         if schedule["break_start"] and schedule["break_end"]:
             break_start = datetime.combine(start_local.date(), time.fromisoformat(schedule["break_start"]), LOCAL_TZ)
             break_end = datetime.combine(start_local.date(), time.fromisoformat(schedule["break_end"]), LOCAL_TZ)
@@ -421,6 +515,53 @@ class SalonDB:
                 return result[:limit]
         return result
 
+    def _insert_booking(
+        self,
+        conn: sqlite3.Connection,
+        client_id: int,
+        service_id: int,
+        start_at: datetime,
+        source: str,
+        reinvited_from_id: int | None,
+        now: datetime | None,
+    ) -> int:
+        """Проверка слота и INSERT внутри уже открытой транзакции вызывающего."""
+        client = conn.execute(
+            "SELECT * FROM clients WHERE id = ? AND master_id = ?",
+            (client_id, self.master_id),
+        ).fetchone()
+        service = conn.execute(
+            "SELECT * FROM services WHERE id = ? AND master_id = ? AND is_active = 1",
+            (service_id, self.master_id),
+        ).fetchone()
+        if not client or not service:
+            raise ValueError("Клиент или услуга не найдены")
+        if not self._slot_available(
+            conn, service, self.get_master(), start_at, now or utc_now()
+        ):
+            raise SlotUnavailable("Это время уже недоступно")
+        start_utc = to_utc(start_at)
+        end_utc = start_utc + timedelta(minutes=service["duration_min"])
+        cursor = conn.execute(
+            """
+            INSERT INTO bookings(
+                master_id, client_id, service_id, start_at, end_at, status,
+                source, reinvited_from_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?)
+            """,
+            (
+                self.master_id,
+                client_id,
+                service_id,
+                db_time(start_utc),
+                db_time(end_utc),
+                source,
+                reinvited_from_id,
+                db_time(utc_now()),
+            ),
+        )
+        return cursor.lastrowid
+
     def create_booking(
         self,
         client_id: int,
@@ -433,41 +574,49 @@ class SalonDB:
         if source not in {"link", "manual", "reinvite"}:
             raise ValueError("Неизвестный источник записи")
         with self.transaction() as conn:
-            client = conn.execute(
-                "SELECT * FROM clients WHERE id = ? AND master_id = ?",
-                (client_id, self.master_id),
-            ).fetchone()
-            service = conn.execute(
-                "SELECT * FROM services WHERE id = ? AND master_id = ? AND is_active = 1",
-                (service_id, self.master_id),
-            ).fetchone()
-            if not client or not service:
-                raise ValueError("Клиент или услуга не найдены")
-            if not self._slot_available(
-                conn, service, self.get_master(), start_at, now or utc_now()
-            ):
-                raise SlotUnavailable("Это время уже недоступно")
-            start_utc = to_utc(start_at)
-            end_utc = start_utc + timedelta(minutes=service["duration_min"])
-            cursor = conn.execute(
-                """
-                INSERT INTO bookings(
-                    master_id, client_id, service_id, start_at, end_at, status,
-                    source, reinvited_from_id, created_at
-                ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?)
-                """,
-                (
-                    self.master_id,
-                    client_id,
-                    service_id,
-                    db_time(start_utc),
-                    db_time(end_utc),
-                    source,
-                    reinvited_from_id,
-                    db_time(utc_now()),
-                ),
+            return self._insert_booking(
+                conn, client_id, service_id, start_at, source, reinvited_from_id, now
             )
-            return cursor.lastrowid
+
+    def create_client_with_booking(
+        self,
+        tg_id: int | None,
+        name: str,
+        phone: str,
+        service_id: int,
+        start_at: datetime,
+        source: str = "link",
+        reinvited_from_id: int | None = None,
+        now: datetime | None = None,
+    ) -> int:
+        """Клиент (создать/обновить) и бронь — одна транзакция. При занятом слоте
+        новый клиент не создаётся, а профиль существующего не изменяется."""
+        if source not in {"link", "manual", "reinvite"}:
+            raise ValueError("Неизвестный источник записи")
+        if not name.strip() or not phone.strip():
+            raise ValueError("Имя и телефон обязательны")
+        with self.transaction() as conn:
+            client_id = None
+            if tg_id is not None:
+                row = conn.execute(
+                    "SELECT id FROM clients WHERE master_id = ? AND tg_id = ? ORDER BY id LIMIT 1",
+                    (self.master_id, tg_id),
+                ).fetchone()
+                client_id = row["id"] if row else None
+            if client_id is not None:
+                conn.execute(
+                    "UPDATE clients SET name = ?, phone = ? WHERE id = ?",
+                    (name.strip(), phone.strip(), client_id),
+                )
+            else:
+                cursor = conn.execute(
+                    "INSERT INTO clients(master_id, tg_id, name, phone, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (self.master_id, tg_id, name.strip(), phone.strip(), db_time(utc_now())),
+                )
+                client_id = cursor.lastrowid
+            return self._insert_booking(
+                conn, client_id, service_id, start_at, source, reinvited_from_id, now
+            )
 
     def cancel_booking(self, booking_id: int) -> sqlite3.Row:
         with self.transaction() as conn:

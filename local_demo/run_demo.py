@@ -33,7 +33,22 @@ from webapp import create_app
 
 DB_PATH = Path(__file__).parent / "demo.db"
 DEMO_TG_ID = 777001
-PORT = 8080
+
+
+def pick_port() -> int:
+    """Порт из DEMO_PORT, иначе 8080, а если занят — первый свободный выше."""
+    import os
+    import socket
+
+    start = int(os.getenv("DEMO_PORT", "8080"))
+    for port in range(start, start + 50):
+        with socket.socket() as sock:
+            try:
+                sock.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
+    raise SystemExit(f"Нет свободного порта в диапазоне {start}-{start + 49}")
 
 
 class StubBot:
@@ -59,16 +74,17 @@ def sign_init_data(user: dict) -> str:
     return "tgWebAppData=" + quote(urlencode(pairs), safe="")
 
 
-def seed(db: SalonDB) -> tuple[int, int]:
+def seed(db: SalonDB) -> tuple[int, int, int]:
     manicure = db.add_service("Маникюр", 2000, 60)
     pedicure = db.add_service("Педикюр", 2500, 90)
     old_design = db.add_service("Дизайн ногтей (старый прайс)", 500, 30)
+    vip_day = db.add_service("VIP-день", 9000, 600)  # не помещается в рабочий день
     for weekday in range(7):
         db.set_schedule(weekday, True, "10:00", "19:00", "14:00", "14:30")
 
     now = utc_now()
     # Активная запись на ближайший свободный слот — видна на экране дня мастера.
-    client_active = db.create_client(DEMO_TG_ID, "Алёна (демо)", "+79990000001")
+    client_active = db.create_client(DEMO_TG_ID, "Алёна Демо", "+79990000001")
     slot = db.next_slots(manicure, limit=1, now=now)[0]
     db.create_booking(client_active, manicure, slot, source="link", now=now)
 
@@ -82,10 +98,13 @@ def seed(db: SalonDB) -> tuple[int, int]:
         )
         return cursor.lastrowid
 
-    invite_ok = done_visit(db.create_client(DEMO_TG_ID, "Мария (демо)", "+79990000002"), pedicure)
-    invite_disabled = done_visit(db.create_client(DEMO_TG_ID, "Ольга (демо)", "+79990000003"), old_design)
+    # У каждого «прошлого» клиента свой tg_id — как в жизни: приглашение
+    # привязано к конкретному Telegram-аккаунту, и ссылка подписывается под него.
+    invite_ok = done_visit(db.create_client(777002, "Мария Демо", "+79990000002"), pedicure)
+    invite_disabled = done_visit(db.create_client(777003, "Ольга Демо", "+79990000003"), old_design)
+    invite_no_windows = done_visit(db.create_client(777004, "Вера Демо", "+79990000004"), vip_day)
     db.set_service_active(old_design, False)  # услуга из старой записи отключена
-    return invite_ok, invite_disabled
+    return invite_ok, invite_disabled, invite_no_windows
 
 
 async def main() -> None:
@@ -93,12 +112,18 @@ async def main() -> None:
         raise SystemExit("Заполните BOT_TOKEN и MASTER_ID в .env — нужны только локально.")
     DB_PATH.unlink(missing_ok=True)
     db = SalonDB(DB_PATH, master_id=config.MASTER_ID)
-    invite_ok, invite_disabled = seed(db)
+    invite_ok, invite_disabled, invite_no_windows = seed(db)
     bot = StubBot()
 
     client_qs = sign_init_data({"id": DEMO_TG_ID, "first_name": "Демо"})
+    invite_qs = {
+        invite_ok: sign_init_data({"id": 777002, "first_name": "Мария"}),
+        invite_disabled: sign_init_data({"id": 777003, "first_name": "Ольга"}),
+        invite_no_windows: sign_init_data({"id": 777004, "first_name": "Вера"}),
+    }
     master_qs = sign_init_data({"id": config.MASTER_ID, "first_name": "Мастер"})
-    base = f"http://127.0.0.1:{PORT}"
+    port = pick_port()
+    base = f"http://127.0.0.1:{port}"
 
     # Один тик планировщика: показывает отправку приглашений и тихие часы.
     print("=== Тик планировщика (приглашения после завершённых визитов) ===")
@@ -109,7 +134,7 @@ async def main() -> None:
     app = create_app(bot, db, config.MASTER_ID, config.BOT_TOKEN)
     runner = web.AppRunner(app)
     await runner.setup()
-    await web.TCPSite(runner, "127.0.0.1", PORT).start()
+    await web.TCPSite(runner, "127.0.0.1", port).start()
 
     print(f"""
 Локальное демо запущено: {base}  (база: {DB_PATH.name}, боевые данные не используются)
@@ -119,17 +144,21 @@ async def main() -> None:
 1) Новый клиент, запись через Mini App:
    {base}/app#{client_qs}
 
-2) Повторное приглашение (услуга активна):
-   {base}/app?invite={invite_ok}#{client_qs}
+2) Повторное приглашение с готовыми окнами (услуга активна):
+   {base}/app?invite={invite_ok}#{invite_qs[invite_ok]}
 
 3) Приглашение с ОТКЛЮЧЁННОЙ услугой (выбор актуальной):
-   {base}/app?invite={invite_disabled}#{client_qs}
+   {base}/app?invite={invite_disabled}#{invite_qs[invite_disabled]}
 
-4) Экран дня мастера (записи, свободные окна, отмена записи мастером):
+4) Приглашение БЕЗ свободных окон (услуга не помещается в рабочий день):
+   {base}/app?invite={invite_no_windows}#{invite_qs[invite_no_windows]}
+
+5) Экран дня мастера (записи, свободные окна, отмена записи мастером):
    {base}/app/master#{master_qs}
 
 Ссылки действуют 24 часа (подпись initData). Перезапустите скрипт, чтобы получить свежие.
 Остановка: Ctrl+C. Повторный запуск: python local_demo/run_demo.py (база пересоздаётся).
+Другой порт: DEMO_PORT=8090 python local_demo/run_demo.py
 """)
     try:
         await asyncio.Event().wait()

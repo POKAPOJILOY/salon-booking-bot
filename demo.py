@@ -3,7 +3,7 @@ import logging
 from datetime import date, datetime, timedelta
 
 import texts
-from database import LOCAL_TZ, SalonDB, SlotUnavailable, db_time, utc_now
+from database import LOCAL_TZ, SalonDB, SlotUnavailable, db_time, local_time, utc_now
 from keyboards import booking_actions
 from notifications import notify_master
 
@@ -105,8 +105,11 @@ def create_busy_demo_day(db: SalonDB, master_id: int, now: datetime | None = Non
     client_id = db.create_client(master_id, "Анна (демо)", "+79990000000")
     for start in selected:
         db.create_booking(client_id, service["id"], start, source="link", now=now)
-    db.add_block(day, "12:30", "12:45", "ДЕМО · Звонок")
-    db.add_block(day, "17:30", "17:45", "ДЕМО · Личное дело")
+    # Блоки кладём в реальные свободные щели: блок поверх активной записи запрещён.
+    free = db.available_slots(service["id"], day, now)
+    for slot, label in zip(free, ("ДЕМО · Звонок", "ДЕМО · Личное дело")):
+        local = local_time(slot.isoformat())
+        db.add_block(day, f"{local:%H:%M}", f"{(local + timedelta(minutes=15)):%H:%M}", label)
     return day
 
 

@@ -318,7 +318,7 @@ def test_day_keyboard_has_open_day_button_when_url_configured(monkeypatch):
     markup = day_keyboard(database, day)
     web_buttons = [button for row in markup.inline_keyboard for button in row if button.web_app]
     assert len(web_buttons) == 1
-    assert web_buttons[0].text == "🗓 Открыть день"
+    assert web_buttons[0].text == "Открыть день в приложении"
     assert web_buttons[0].web_app.url == f"https://salon.example/app/master?date={day.isoformat()}"
     database.close()
 
@@ -372,4 +372,347 @@ async def test_invite_reports_disabled_service_and_rebooks_to_active_one(env):
     assert booking["source"] == "reinvite"
     assert booking["reinvited_from_id"] == old_id
     assert booking["service_id"] == other_id
+    await client.close()
+def vip_completed_visit(database, tg_id=CLIENT, duration=720):
+    """Завершённый визит на услугу, которая не помещается в рабочий день (окон нет)."""
+    vip_id = database.add_service("VIP-день", 9000, duration)
+    client_id = database.upsert_client(tg_id, "Анна", "+79990000000")
+    now = utc_now()
+    cursor = database.conn.execute(
+        "INSERT INTO bookings(master_id, client_id, service_id, start_at, end_at, status, source, created_at) VALUES (?, ?, ?, ?, ?, 'done', 'link', ?)",
+        (database.master_id, client_id, vip_id, db_time(now - timedelta(days=22)), db_time(now - timedelta(days=21)), db_time(now)),
+    )
+    return vip_id, cursor.lastrowid
+
+
+@pytest.mark.asyncio
+async def test_invite_windows_are_real_available_slots(env):
+    database, service_id, bot, app = env
+    old_id = completed_visit(database, service_id)
+    client = await web_client(env)
+    response = await client.get(f"/api/invite?token={old_id}", headers=client_headers())
+    assert response.status == 200
+    info = await response.json()
+    assert info["active_booking"] is None
+    expected = [slot.isoformat() for slot in database.next_slots(service_id, limit=4, days=14)]
+    assert 0 < len(info["windows"]) <= 4
+    assert [window["start"] for window in info["windows"]] == expected
+    for window in info["windows"]:
+        assert window["time"] and window["label"]
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_invite_response_keeps_stage1_fields(env):
+    database, service_id, bot, app = env
+    old_id = completed_visit(database, service_id)
+    client = await web_client(env)
+    info = await (await client.get(f"/api/invite?token={old_id}", headers=client_headers())).json()
+    for key in ("service_id", "service_name", "price", "duration_min", "service_active", "name", "phone"):
+        assert key in info
+    assert info["service_id"] == service_id and info["service_active"] is True
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_invite_windows_empty_when_service_disabled(env):
+    database, service_id, bot, app = env
+    old_id = completed_visit(database, service_id)
+    database.set_service_active(service_id, False)
+    client = await web_client(env)
+    info = await (await client.get(f"/api/invite?token={old_id}", headers=client_headers())).json()
+    assert info["service_active"] is False
+    assert info["windows"] == []
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_invite_windows_empty_when_no_slots_fit(env):
+    database, service_id, bot, app = env
+    _, old_id = vip_completed_visit(database)
+    client = await web_client(env)
+    response = await client.get(f"/api/invite?token={old_id}", headers=client_headers())
+    assert response.status == 200
+    info = await response.json()
+    assert info["service_active"] is True
+    assert info["windows"] == []
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_booking_by_window_start_iso_marks_reinvite(env):
+    database, service_id, bot, app = env
+    old_id = completed_visit(database, service_id)
+    client = await web_client(env)
+    info = await (await client.get(f"/api/invite?token={old_id}", headers=client_headers())).json()
+    start = info["windows"][0]["start"]
+    response = await client.post("/api/booking", headers=client_headers(), json={
+        "service_id": service_id, "start": start,
+        "invite_token": str(old_id), "name": "Анна", "phone": "+79990000000",
+    })
+    assert response.status == 200
+    data = await response.json()
+    booking = database.get_booking(data["booking"]["id"])
+    assert booking["source"] == "reinvite"
+    assert booking["reinvited_from_id"] == old_id
+    assert booking["start_at"] == db_time(datetime.fromisoformat(start))
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_booking_start_without_timezone_rejected(env):
+    database, service_id, bot, app = env
+    old_id = completed_visit(database, service_id)
+    client = await web_client(env)
+    response = await client.post("/api/booking", headers=client_headers(), json={
+        "service_id": service_id, "start": "2026-12-20T10:00:00",
+        "invite_token": str(old_id), "name": "Анна", "phone": "+79990000000",
+    })
+    assert response.status == 400
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_booking_slot_taken_returns_code_and_keeps_single_record(env):
+    database, service_id, bot, app = env
+    old_id = completed_visit(database, service_id)
+    day, start_time = first_slot(database, service_id)
+    other = database.upsert_client(200, "Мария", "+79990000001")
+    database.create_booking(other, service_id, slot_datetime(day, start_time))
+    client = await web_client(env)
+    response = await client.post("/api/booking", headers=client_headers(), json={
+        "service_id": service_id, "date": day, "time": start_time,
+        "invite_token": str(old_id), "name": "Анна", "phone": "+79990000000",
+    })
+    assert response.status == 409
+    assert (await response.json())["code"] == "slot_taken"
+    assert database.conn.execute("SELECT COUNT(*) FROM bookings WHERE status='active'").fetchone()[0] == 1
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_double_submit_does_not_create_duplicate(env):
+    database, service_id, bot, app = env
+    old_id = completed_visit(database, service_id)
+    client = await web_client(env)
+    info = await (await client.get(f"/api/invite?token={old_id}", headers=client_headers())).json()
+    payload = {
+        "service_id": service_id, "start": info["windows"][0]["start"],
+        "invite_token": str(old_id), "name": "Анна", "phone": "+79990000000",
+    }
+    first = await client.post("/api/booking", headers=client_headers(), json=payload)
+    assert first.status == 200
+    second = await client.post("/api/booking", headers=client_headers(), json=payload)
+    assert second.status == 409
+    assert (await second.json())["code"] == "active_booking"
+    assert database.conn.execute("SELECT COUNT(*) FROM bookings WHERE status='active'").fetchone()[0] == 1
+    # приглашение теперь показывает состояние «уже записаны», а не форму
+    info = await (await client.get(f"/api/invite?token={old_id}", headers=client_headers())).json()
+    assert info["active_booking"]["service_name"] == "Маникюр"
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_invite_reports_existing_active_booking(env):
+    database, service_id, bot, app = env
+    old_id = completed_visit(database, service_id)
+    day, start_time = first_slot(database, service_id)
+    client_id = database.get_client_by_tg(CLIENT)["id"]
+    database.create_booking(client_id, service_id, slot_datetime(day, start_time))
+    client = await web_client(env)
+    info = await (await client.get(f"/api/invite?token={old_id}", headers=client_headers())).json()
+    assert info["active_booking"]["service_name"] == "Маникюр"
+    response = await client.post("/api/booking", headers=client_headers(), json={
+        "service_id": service_id, "date": day, "time": start_time,
+        "invite_token": str(old_id), "name": "Анна", "phone": "+79990000000",
+    })
+    assert response.status == 409
+    assert (await response.json())["code"] == "active_booking"
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_invite_windows_require_authorization(env):
+    database, service_id, bot, app = env
+    old_id = completed_visit(database, service_id)
+    client = await web_client(env)
+    response = await client.get(f"/api/invite?token={old_id}")
+    assert response.status == 401
+    await client.close()
+
+
+def test_app_html_has_no_dynamic_html_injection():
+    """Названия услуг и другие данные вставляются через DOM/textContent,
+    а не через insertAdjacentHTML/innerHTML с динамическими строками."""
+    from webapp import APP_HTML
+
+    assert "insertAdjacentHTML" not in APP_HTML
+    for line in APP_HTML.splitlines():
+        if "innerHTML" in line and "''" not in line:
+            # innerHTML только со статическими строками (SVG, спиннер, очистка)
+            assert "innerHTML=''" in line or "innerHTML=SVG." in line or "innerHTML='<span" in line, line
+
+
+@pytest.mark.asyncio
+async def test_master_day_includes_phone_duration_and_block_id(env):
+    database, service_id, bot, app = env
+    day = (utc_now().astimezone(LOCAL_TZ).date() + timedelta(days=1)).isoformat()
+    start_time = f"{local_time(database.available_slots(service_id, date_type.fromisoformat(day))[0].isoformat()):%H:%M}"
+    client_id = database.upsert_client(CLIENT, "Анна", "+79990000000")
+    database.create_booking(client_id, service_id, slot_datetime(day, start_time))
+    block_id = database.add_block(date_type.fromisoformat(day), "15:00", "16:00", "Обед")
+    client = await web_client(env)
+    data = await (await client.get(f"/api/day?date={day}", headers=master_headers())).json()
+    booking = [item for item in data["items"] if item["type"] == "booking"][0]
+    assert booking["phone"] == "+79990000000"
+    assert booking["duration_min"] == 60
+    block = [item for item in data["items"] if item["type"] == "block"][0]
+    assert block["id"] == block_id
+    assert block["reason"] == "Обед"
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_master_booking_creates_manual_source_and_shows_in_day(env):
+    database, service_id, bot, app = env
+    day, start_time = first_slot(database, service_id)
+    client = await web_client(env)
+    response = await client.post("/api/day/booking", headers=master_headers(), json={
+        "service_id": service_id, "date": day, "time": start_time,
+        "name": "Ручной Клиент", "phone": "+79991112233",
+    })
+    assert response.status == 200
+    data = await response.json()
+    booking = database.get_booking(data["booking_id"])
+    assert booking["source"] == "manual"
+    assert booking["client_name"] == "Ручной Клиент"
+    day_data = await (await client.get(f"/api/day?date={day}", headers=master_headers())).json()
+    assert any(
+        item.get("id") == data["booking_id"]
+        for item in day_data["items"] if item["type"] == "booking"
+    )
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_master_booking_same_slot_twice_returns_409(env):
+    database, service_id, bot, app = env
+    day, start_time = first_slot(database, service_id)
+    client = await web_client(env)
+    payload = {
+        "service_id": service_id, "date": day, "time": start_time,
+        "name": "Ручной Клиент", "phone": "+79991112233",
+    }
+    first = await client.post("/api/day/booking", headers=master_headers(), json=payload)
+    assert first.status == 200
+    second = await client.post("/api/day/booking", headers=master_headers(), json=payload)
+    assert second.status == 409
+    assert (await second.json())["code"] == "slot_taken"
+    rows = database.conn.execute(
+        "SELECT COUNT(*) AS n FROM bookings WHERE status = 'active'"
+    ).fetchone()
+    assert rows["n"] == 1
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_master_booking_rejects_invalid_name_and_phone(env):
+    database, service_id, bot, app = env
+    day, start_time = first_slot(database, service_id)
+    client = await web_client(env)
+    base = {"service_id": service_id, "date": day, "time": start_time}
+    bad_name = await client.post(
+        "/api/day/booking", headers=master_headers(),
+        json={**base, "name": "Мария123", "phone": "+79991112233"},
+    )
+    assert bad_name.status == 400
+    bad_phone = await client.post(
+        "/api/day/booking", headers=master_headers(),
+        json={**base, "name": "Мария", "phone": "123"},
+    )
+    assert bad_phone.status == 400
+    assert database.conn.execute("SELECT COUNT(*) AS n FROM bookings").fetchone()["n"] == 0
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_master_booking_requires_master(env):
+    database, service_id, bot, app = env
+    day, start_time = first_slot(database, service_id)
+    payload = {
+        "service_id": service_id, "date": day, "time": start_time,
+        "name": "Мария", "phone": "+79991112233",
+    }
+    client = await web_client(env)
+    response = await client.post("/api/day/booking", headers=client_headers(), json=payload)
+    assert response.status == 403
+    response = await client.post("/api/day/booking", json=payload)
+    assert response.status == 401
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_master_block_add_list_delete(env):
+    database, service_id, bot, app = env
+    day = (utc_now().astimezone(LOCAL_TZ).date() + timedelta(days=1)).isoformat()
+    client = await web_client(env)
+    response = await client.post("/api/day/block", headers=master_headers(), json={
+        "date": day, "start": "15:00", "end": "16:00", "reason": "Обед",
+    })
+    assert response.status == 200
+    block_id = (await response.json())["block_id"]
+    data = await (await client.get(f"/api/day?date={day}", headers=master_headers())).json()
+    blocks = [item for item in data["items"] if item["type"] == "block"]
+    assert [item["id"] for item in blocks] == [block_id]
+    assert blocks[0]["reason"] == "Обед"
+    # слоты внутри блока недоступны для записи
+    assert not any(
+        f"{local_time(slot.isoformat()):%H:%M}" == "15:00"
+        for slot in database.available_slots(service_id, date_type.fromisoformat(day))
+    )
+    response = await client.post("/api/day/unblock", headers=master_headers(), json={"block_id": block_id})
+    assert response.status == 200
+    data = await (await client.get(f"/api/day?date={day}", headers=master_headers())).json()
+    assert not [item for item in data["items"] if item["type"] == "block"]
+    again = await client.post("/api/day/unblock", headers=master_headers(), json={"block_id": block_id})
+    assert again.status == 404
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_master_block_validates_interval_and_auth(env):
+    client = await web_client(env)
+    day = utc_now().astimezone(LOCAL_TZ).date().isoformat()
+    response = await client.post("/api/day/block", headers=master_headers(), json={
+        "date": day, "start": "16:00", "end": "15:00",
+    })
+    assert response.status == 400
+    response = await client.post("/api/day/block", headers=client_headers(), json={
+        "date": day, "start": "15:00", "end": "16:00",
+    })
+    assert response.status == 403
+    response = await client.post("/api/day/block", json={"date": day, "start": "15:00", "end": "16:00"})
+    assert response.status == 401
+    response = await client.post("/api/day/unblock", headers=client_headers(), json={"block_id": 1})
+    assert response.status == 403
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_master_cancel_frees_slot_and_notifies_client(env):
+    database, service_id, bot, app = env
+    day, start_time = first_slot(database, service_id)
+    client_id = database.upsert_client(CLIENT, "Анна", "+79990000000")
+    booking_id = database.create_booking(client_id, service_id, slot_datetime(day, start_time))
+    assert slot_datetime(day, start_time) not in database.available_slots(service_id, date_type.fromisoformat(day))
+    client = await web_client(env)
+    response = await client.post("/api/day/cancel", headers=master_headers(), json={"booking_id": booking_id})
+    assert response.status == 200
+    assert database.get_booking(booking_id)["status"] == "cancelled"
+    assert slot_datetime(day, start_time) in database.available_slots(service_id, date_type.fromisoformat(day))
+    bot.send_message.assert_called_once()
+    assert bot.send_message.call_args.args[0] == CLIENT
+    # повторная отмена — 404, а не ошибочное состояние
+    again = await client.post("/api/day/cancel", headers=master_headers(), json={"booking_id": booking_id})
+    assert again.status == 404
     await client.close()

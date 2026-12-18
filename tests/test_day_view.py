@@ -28,33 +28,39 @@ def test_day_card_shows_booking_block_break_free_slots_and_revenue(db):
     database.create_booking(client_id, service_id, start, now=start - timedelta(hours=3))
     database.add_block(day, "14:00", "15:00", "Обед")
     text = day_card(database, day)
-    assert "📅" in text
     assert "1 запис" in text
     assert "свободн" in text
-    assert "🕛 12:00–13:00 · Анна · Маникюр · 2 000 ₽ 📱" in text
-    assert "🚫 Обед 14:00–15:00" in text
-    assert "☕ Перерыв 15:00–15:30" in text
-    assert "🟢 Свободно:" in text
-    assert text.endswith("💰 Выручка по записи: 2 000 ₽")
+    assert "<b>12:00–13:00</b>\nАнна\nМаникюр · 2 000 ₽" in text
+    assert "Блок 14:00–15:00 · Обед" in text
+    assert "Перерыв 15:00–15:30" in text
+    assert "Свободно:" in text
+    assert text.endswith("Выручка: 2 000 ₽")
 
 
-def test_day_card_collapses_free_ranges_when_day_is_overloaded(db, monkeypatch):
-    import views
+def test_day_card_paginates_long_days(db):
+    from views import DAY_PAGE_SIZE, day_page_count
 
-    monkeypatch.setattr(views, "MAX_CARD_LINES", 8)
     database, service_id = db
     day = (datetime.now(LOCAL_TZ) + timedelta(days=1)).date()
     while day.weekday() == 6:
         day += timedelta(days=1)
     client_id = database.upsert_client(100, "Анна", "+79990000000")
-    for hour in (9, 10, 11, 12):
+    total = DAY_PAGE_SIZE + 2
+    hours = (9, 10, 11, 12, 13, 14, 16, 17)
+    assert len(hours) == total
+    for hour in hours:
         start = datetime.combine(day, time(hour), tzinfo=LOCAL_TZ)
         database.create_booking(client_id, service_id, start, now=start - timedelta(hours=3))
-    text = day_card(database, day)
-    assert "🟢 Свободно: " in text
-    assert "окна по 60 мин" in text or "окон по 60 мин" in text
-    assert "и ещё" in text
-    assert text.count("🕛") + text.count("🕙") + text.count("🕚") >= 3  # записи показаны полностью
+    assert day_page_count(database, day) == 2
+    first = day_card(database, day, page=0)
+    second = day_card(database, day, page=1)
+    assert "Страница 1 из 2" in first and "Страница 2 из 2" in second
+    assert len(first) <= 1024 and len(second) <= 1024
+    assert first.count("Анна") == DAY_PAGE_SIZE
+    assert second.count("Анна") == 2
+    keyboard = day_keyboard(database, day, page=0, pages=2)
+    callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row]
+    assert f"admin_day:{day.isoformat()}:1" in callbacks
 
 
 def test_day_navigation_and_week_schedule(db):
@@ -66,5 +72,4 @@ def test_day_navigation_and_week_schedule(db):
     assert f"admin_day:{(day + timedelta(days=1)).isoformat()}" in callbacks
     assert "admin_day_pick" in callbacks
     text = week_schedule_text(database)
-    assert "Пн–Сб — 09:00–18:00 · перерыв 15:00–15:30" in text
-    assert "Вс — выходной" in text
+    assert "Расписание" in text

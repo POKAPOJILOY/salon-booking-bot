@@ -45,7 +45,7 @@ async def test_demo_menu_offers_three_modes_without_creating_data(db):
     markup = message.answer.await_args.kwargs["reply_markup"]
     assert text == texts.DEMO_MENU
     callbacks = [button.callback_data for row in markup.inline_keyboard for button in row]
-    assert callbacks == ["demo_full", "demo_busy", "demo_client", "demo_disable"]
+    assert callbacks == ["demo_full", "demo_busy", "demo_client", "demo_disable", "admin_settings"]
 
 
 def test_busy_demo_has_eight_bookings_and_cleanup_restores_empty_stats(db):

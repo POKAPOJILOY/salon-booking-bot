@@ -29,7 +29,7 @@ def db():
     (admin.ServiceStates.name, admin.service_name),
     (admin.ServiceStates.price, admin.service_price),
     (admin.ServiceStates.duration, admin.service_duration),
-    (admin.ScheduleStates.days, admin.schedule_day),
+    (admin.ScheduleStates.hours, admin.schedule_hours),
     (admin.ScheduleStates.break_time, admin.schedule_break),
     (admin.SettingStates.value, admin.setting_value),
     (admin.DayPickStates.day, admin.day_picked),

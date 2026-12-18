@@ -78,8 +78,8 @@ def test_overloaded_day_is_capped_and_summarized_without_oversize_payload():
             "INSERT INTO bookings(master_id, client_id, service_id, start_at, end_at, status, source, created_at) VALUES (1, ?, ?, ?, ?, 'active', 'link', ?)",
             (client_id, service_id, db_time(start), db_time(start + timedelta(minutes=30)), db_time(create_now)),
         )
-    database.add_block(day, "12:30", "12:45", "Звонок")
-    database.add_block(day, "17:30", "17:45", "Личное дело")
+    database.add_block(day, "14:30", "14:45", "Звонок")
+    database.add_block(day, "19:00", "19:15", "Личное дело")
     state = day_widget_state(database, day, now=datetime.combine(day, time(18, 30), tzinfo=LOCAL_TZ))
     payload = json.loads(state)
     assert len(state.encode("utf-8")) <= CHAT_DATA_LIMIT
