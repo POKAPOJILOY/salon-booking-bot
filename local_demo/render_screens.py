@@ -301,6 +301,9 @@ def main() -> None:
             weekday, weekday != 6, "09:30", "18:45", "13:15", "13:45",
         )
 
+    # Демо-экран «рабочий день без перерыва»: weekday=3 — 10:00–19:00 без break.
+    db.set_schedule(3, True, "10:00", "19:00", None, None)
+
     screens = [
         ("01_panel", admin.panel_caption(db), panel_keyboard(), BANNER),
         ("02_day", day_card(db, day), day_keyboard(db, day), None),
@@ -366,6 +369,13 @@ def main() -> None:
         ("36_week_nonround", week_schedule_text(db_nonround),
          week_schedule_keyboard(db_nonround), None),
     ]
+    # Защита от неверного демо-данных: 35_day_no_break обязан быть без перерыва.
+    no_break_text = next(t for n, t, _, _ in screens if n == "35_day_no_break")
+    assert texts.SCHEDULE_NO_BREAK in no_break_text, \
+        "35_day_no_break: нет «Без перерыва» — проверь set_schedule"
+    assert "Перерыв:" not in no_break_text, \
+        "35_day_no_break: день должен быть без перерыва"
+
     # Компактный UI (Stage 4.2): ориентиры длины caption для demo-сценариев.
     caption_targets = {
         "02_day": 260,
