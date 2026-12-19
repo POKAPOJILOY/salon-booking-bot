@@ -683,6 +683,36 @@ async def manual_cancel(callback: CallbackQuery, state: FSMContext, db: SalonDB)
     await callback.answer()
 
 
+@router.callback_query(F.data.startswith("manual_back:"))
+async def manual_back(callback: CallbackQuery, state: FSMContext, db: SalonDB) -> None:
+    target = callback.data.split(":")[1]
+    if target == "services":
+        await manual_show_services(callback, db)
+    elif target == "dates":
+        await manual_show_dates(callback, state, db)
+    elif target == "times":
+        await manual_show_times(callback, state, db)
+    elif target == "phone":
+        data = await state.get_data()
+        if not data.get("service_id"):
+            await stale_screen(callback)
+            return
+        await state.set_state(ManualStates.phone)
+        await edit_callback_message(
+            callback,
+            f"<b>{texts.MANUAL_TITLE}</b>\n{texts.ADMIN_MANUAL_PHONE}",
+            inline_keyboard([(texts.BACK, "manual_back:times"), (texts.CANCEL_ACTION, "manual_cancel")]),
+        )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "manual_cancel")
+async def manual_cancel(callback: CallbackQuery, state: FSMContext, db: SalonDB) -> None:
+    await state.clear()
+    await edit_callback_message(callback, panel_caption(db), panel_keyboard())
+    await callback.answer()
+
+
 @router.callback_query(F.data.startswith("manual_service:"))
 async def manual_service(callback: CallbackQuery, state: FSMContext, db: SalonDB) -> None:
     service_id = int(callback.data.split(":")[1])
