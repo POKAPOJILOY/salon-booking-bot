@@ -111,3 +111,107 @@ async def test_failed_delivery_does_not_mark_reminder_sent(db):
 
     await process_pending(FailingBot(), database, 1, now=start - timedelta(hours=23))
     assert database.get_booking(booking_id)["reminder24_sent"] == 0
+
+
+def _bad_request(message: str):
+    from aiogram.exceptions import TelegramBadRequest
+
+    return TelegramBadRequest(method=SimpleNamespace(), message=message)
+
+
+@pytest.mark.asyncio
+async def test_reinvite_chat_not_found_processed_once_without_opt_out(db):
+    database, service_id = db
+    client_id = database.upsert_client(100, "Анна", "+79990000000")
+    now = daytime_now()
+    visit_id = completed_visit(database, service_id, client_id, now - timedelta(days=21))
+    calls = []
+
+    async def send(bot, booking):
+        calls.append(booking["id"])
+        raise _bad_request("Bad Request: chat not found")
+
+    await process_pending(FakeBot(), database, 1, now=now, reinvite_sender=send)
+    assert calls == [visit_id]
+    assert database.get_booking(visit_id)["reinvite_sent"] == 1
+    # повторный запуск не вызывает отправку
+    await process_pending(FakeBot(), database, 1, now=now, reinvite_sender=send)
+    assert calls == [visit_id]
+    # это не пользовательский отказ от уведомлений
+    assert database.get_client_by_tg(100)["reinvite_opt_out"] == 0
+
+
+@pytest.mark.asyncio
+async def test_reinvite_other_bad_request_not_marked_processed(db):
+    database, service_id = db
+    client_id = database.upsert_client(100, "Анна", "+79990000000")
+    now = daytime_now()
+    visit_id = completed_visit(database, service_id, client_id, now - timedelta(days=21))
+    calls = []
+
+    async def send(bot, booking):
+        calls.append(booking["id"])
+        raise _bad_request("Bad Request: message text is empty")
+
+    await process_pending(FakeBot(), database, 1, now=now, reinvite_sender=send)
+    assert database.get_booking(visit_id)["reinvite_sent"] == 0
+    await process_pending(FakeBot(), database, 1, now=now, reinvite_sender=send)
+    assert calls == [visit_id, visit_id]  # временная ошибка — ретрай разрешён
+
+
+@pytest.mark.asyncio
+async def test_reinvite_forbidden_still_sets_opt_out(db):
+    from aiogram.exceptions import TelegramForbiddenError
+
+    database, service_id = db
+    client_id = database.upsert_client(100, "Анна", "+79990000000")
+    now = daytime_now()
+    visit_id = completed_visit(database, service_id, client_id, now - timedelta(days=21))
+
+    async def send(bot, booking):
+        raise TelegramForbiddenError(method=SimpleNamespace(), message="Forbidden: bot was blocked by the user")
+
+    await process_pending(FakeBot(), database, 1, now=now, reinvite_sender=send)
+    assert database.get_client_by_tg(100)["reinvite_opt_out"] == 1
+    assert database.get_booking(visit_id)["reinvite_sent"] == 0
+
+
+@pytest.mark.asyncio
+async def test_reinvite_chat_not_found_does_not_stop_queue(db):
+    database, service_id = db
+    dead_client = database.upsert_client(100, "Анна", "+79990000000")
+    ok_client = database.upsert_client(200, "Мария", "+79990000001")
+    now = daytime_now()
+    dead_visit = completed_visit(database, service_id, dead_client, now - timedelta(days=21))
+    ok_visit = completed_visit(database, service_id, ok_client, now - timedelta(days=21))
+    sent = []
+
+    async def send(bot, booking):
+        if booking["id"] == dead_visit:
+            raise _bad_request("Bad Request: chat not found")
+        sent.append(booking["id"])
+        return True
+
+    await process_pending(FakeBot(), database, 1, now=now, reinvite_sender=send)
+    assert sent == [ok_visit]
+    assert database.get_booking(dead_visit)["reinvite_sent"] == 1
+    assert database.get_booking(ok_visit)["reinvite_sent"] == 1
+
+
+@pytest.mark.asyncio
+async def test_reminder_chat_not_found_marked_without_retry(db):
+    database, service_id = db
+    client_id = database.upsert_client(100, "Анна", "+79990000000")
+    start = database.next_slots(service_id, limit=1)[0]
+    booking_id = database.create_booking(client_id, service_id, start, now=start - timedelta(hours=3))
+    calls = []
+
+    class DeadChatBot:
+        async def send_message(self, *args, **kwargs):
+            calls.append(args)
+            raise _bad_request("Bad Request: chat not found")
+
+    await process_pending(DeadChatBot(), database, 1, now=start - timedelta(hours=23))
+    assert database.get_booking(booking_id)["reminder24_sent"] == 1
+    await process_pending(DeadChatBot(), database, 1, now=start - timedelta(hours=23))
+    assert len(calls) == 1  # без бесконечных одинаковых ретраев

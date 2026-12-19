@@ -43,7 +43,14 @@ def state(user_id=1):
 
 
 def message(text, user_id=1):
-    return SimpleNamespace(text=text, from_user=SimpleNamespace(id=user_id, username="test"), answer=AsyncMock())
+    return SimpleNamespace(
+        text=text,
+        from_user=SimpleNamespace(id=user_id, username="test"),
+        answer=AsyncMock(),
+        answer_photo=AsyncMock(return_value=SimpleNamespace(
+            message_id=500, photo=[SimpleNamespace(file_id="banner_file_id")],
+        )),
+    )
 
 
 def callback(data, user_id=1, edit_error=False):
@@ -70,8 +77,13 @@ def callback(data, user_id=1, edit_error=False):
 async def accept_start(db):
     msg = message("/start")
     await admin.admin_start(msg, state(), db)
-    keyboard = msg.answer.await_args.kwargs["reply_markup"]
-    assert sum(len(row) for row in keyboard.keyboard) == 9
+    markups = [call.kwargs["reply_markup"] for call in msg.answer.await_args_list]
+    reply_markup = next(m for m in markups if hasattr(m, "keyboard"))
+    assert sum(len(row) for row in reply_markup.keyboard) == 3
+    msg.answer_photo.assert_awaited_once()
+    panel_markup = msg.answer_photo.await_args.kwargs["reply_markup"]
+    assert sum(len(row) for row in panel_markup.inline_keyboard) == 6
+    assert "Сегодня" in msg.answer_photo.await_args.kwargs["caption"]
 
 
 async def accept_day_navigation_calendar(db):
@@ -105,7 +117,9 @@ async def accept_manual_booking_and_conflict(db):
     start = db.available_slots(1, day)[0]
     await admin.manual_time(callback(f"manual_time:{start.isoformat()}"), fsm)
     await admin.manual_name(message("Мария"), fsm)
-    await admin.manual_phone(message("+79990000000"), fsm, db, bot, 1)
+    await admin.manual_phone(message("+79990000000"), fsm, db)
+    assert db.conn.execute("SELECT COUNT(*) FROM bookings").fetchone()[0] == 0
+    await admin.manual_confirm(callback("manual_confirm"), fsm, db, bot, 1)
     assert db.conn.execute("SELECT COUNT(*) FROM bookings").fetchone()[0] == 1
     client_id = db.create_client(None, "Другая", "+79990000001")
     with pytest.raises(SlotUnavailable):
@@ -138,11 +152,14 @@ async def accept_services(db):
 
 async def accept_schedule(db):
     fsm = state()
-    await admin.schedule_weekday(callback("admin_edit_day:0"), fsm)
-    await admin.schedule_day(message("10:00-18:00"), fsm)
-    await admin.schedule_break(message("14:00-14:30"), fsm, db)
+    await admin.schedule_day_open(callback("sched_day:0"), fsm, db)
+    await admin.schedule_hours_start(callback("sched_hours:0"), fsm)
+    await admin.schedule_hours(message("10:00-18:00"), fsm, db)
     row = next(row for row in db.get_schedules() if row["weekday"] == 0)
     assert row["work_start"] == "10:00" and row["work_end"] == "18:00"
+    await admin.schedule_break_start(callback("sched_break:0"), fsm)
+    await admin.schedule_break(message("14:00-14:30"), fsm, db)
+    row = next(row for row in db.get_schedules() if row["weekday"] == 0)
     assert row["break_start"] == "14:00"
 
 

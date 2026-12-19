@@ -226,10 +226,20 @@ async def send_day_widget(
     if fallback:
         _day_widgets.pop(master_id, None)
         await bot.send_message(
-            master_id, day_card(db, day), reply_markup=reply_markup or day_keyboard(db, day)
+            master_id, day_card(db, day), reply_markup=reply_markup or day_keyboard(db, day),
+            parse_mode="HTML",
         )
         return False
     return False
+
+
+async def safe_refresh_open_day(bot, db: SalonDB, master_id: int, day: date | None = None) -> bool:
+    """Обновление открытого дня не должно маскировать уже зафиксированные изменения."""
+    try:
+        return await refresh_open_day(bot, db, master_id, day)
+    except Exception:
+        logging.exception("Не удалось обновить открытый день мастера %s", master_id)
+        return False
 
 
 async def refresh_open_day(bot, db: SalonDB, master_id: int, day: date | None = None) -> bool:
@@ -257,7 +267,8 @@ async def refresh_open_day(bot, db: SalonDB, master_id: int, day: date | None = 
         logging.exception("Не удалось переслать виджет дня мастера %s", master_id)
         _day_widgets.pop(master_id, None)
         await bot.send_message(
-            master_id, day_card(db, old["day"]), reply_markup=day_keyboard(db, old["day"])
+            master_id, day_card(db, old["day"]), reply_markup=day_keyboard(db, old["day"]),
+            parse_mode="HTML",
         )
         return False
 

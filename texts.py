@@ -1,12 +1,39 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from html import escape as esc
 
 from database import LOCAL_TZ, local_time
 
 WEEKDAYS = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
+WEEKDAY_NAMES = ("Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье")
 MONTHS = (
     "января", "февраля", "марта", "апреля", "мая", "июня",
     "июля", "августа", "сентября", "октября", "ноября", "декабря",
 )
+
+def short(value: str | None, limit: int) -> str:
+    """Сокращение динамического значения ДО html.escape — разметка не разрывается."""
+    value = value or ""
+    return value if len(value) <= limit else value[: limit - 1] + "…"
+
+
+def esc_short(value: str | None, limit: int) -> str:
+    """Экранирование с ограничением длины РЕЗУЛЬТАТА: сокращение по исходной
+    строке с учётом того, что «&» → «&amp;» и т.п. Сущности и теги не
+    разрываются, готовый HTML не обрезается."""
+    out: list[str] = []
+    total = 0
+    truncated = False
+    for ch in value or "":
+        piece = esc(ch)
+        if total + len(piece) > limit - 1:  # запас под «…»
+            truncated = True
+            break
+        out.append(piece)
+        total += len(piece)
+    if truncated:
+        out.append("…")
+    return "".join(out)
+
 
 WELCOME = "Здравствуйте! Здесь можно выбрать удобное время для маникюра."
 CHOOSE_SERVICE = "Выберите услугу:"
@@ -35,9 +62,38 @@ def format_day(day: date) -> str:
     return f"{WEEKDAYS[day.weekday()]}, {day.day} {MONTHS[day.month - 1]}"
 
 
+def format_day_short(day: date) -> str:
+    """Компактный формат для кнопок дат: «Пт 18.12», без locale-зависимости."""
+    return f"{WEEKDAYS[day.weekday()]} {day.day:02d}.{day.month:02d}"
+
+
 def format_slot(value: str | datetime) -> str:
     local = local_time(value) if isinstance(value, str) else value.astimezone(LOCAL_TZ)
     return f"{format_day(local.date())} в {local:%H:%M}"
+
+
+def client_card(booking) -> str:
+    """Компактная карточка записи для клиента (HTML, динамика экранирована)."""
+    start = local_time(booking["start_at"])
+    end = local_time(booking["end_at"])
+    return (
+        f"<b>{esc_short(booking['service_name'], 60)}</b>\n"
+        f"{format_day_short(start.date())} · {start:%H:%M}–{end:%H:%M}\n"
+        f"{money(booking['price'])}"
+    )
+
+
+def confirm_card(data, service) -> str:
+    """Экран подтверждения: услуга, слот и контакты перед созданием записи."""
+    start = local_time(data["start_at"])
+    end = start + timedelta(minutes=service["duration_min"])
+    return (
+        f"<b>{esc_short(service['name'], 60)}</b>\n"
+        f"{format_day_short(start.date())} · {start:%H:%M}–{end:%H:%M}\n"
+        f"{money(service['price'])}\n"
+        f"Имя: {esc_short(data['name'], 60)}\n"
+        f"Телефон: {esc_short(data['phone'], 30)}"
+    )
 
 
 def booking_card(booking) -> str:
@@ -52,6 +108,37 @@ def booking_card(booking) -> str:
 
 def confirmation(booking) -> str:
     return f"{BOOKED}\n\n{booking_card(booking)}"
+
+
+def admin_booking_card(booking) -> str:
+    """Карточка записи для экрана мастера (HTML, данные клиента экранированы)."""
+    start = local_time(booking["start_at"])
+    end = local_time(booking["end_at"])
+    return (
+        f"<b>{esc(booking['client_name'])}</b>\n"
+        f"{format_day_short(start.date())} · {start:%H:%M}–{end:%H:%M}\n"
+        f"{esc(booking['service_name'])} · {money(booking['price'])}\n"
+        f"{esc(booking['phone'])}"
+    )
+
+
+def service_card(service) -> str:
+    status = "Показывается клиентам" if service["is_active"] else "Отключена"
+    return (
+        f"<b>{esc(service['name'])}</b>\n"
+        f"{money(service['price'])} · {service['duration_min']} минут\n"
+        f"{status}"
+    )
+
+
+def block_card(block) -> str:
+    day = date.fromisoformat(block["date"])
+    reason = block["reason"] or "Без причины"
+    return (
+        f"<b>{format_day(day)}</b>\n"
+        f"{block['start_time']}–{block['end_time']}\n"
+        f"{esc_short(reason, 300)}"
+    )
 
 
 def reinvite_text(name: str, days: int) -> str:
@@ -76,29 +163,74 @@ MENU_CANCEL_HINT = "\n\nИли нажмите любую кнопку меню �
 ADMIN_MENU = "Меню мастера"
 ADMIN_NO_BOOKINGS = "На сегодня и завтра записей нет."
 ADMIN_LINK = "Ваша ссылка для клиентов:"
-ADMIN_MANUAL_NAME = "Введите имя клиента." + MENU_CANCEL_HINT
-ADMIN_MANUAL_PHONE = "Введите телефон клиента." + MENU_CANCEL_HINT
+ADMIN_MANUAL_NAME = "Укажите имя клиента." + MENU_CANCEL_HINT
+ADMIN_MANUAL_PHONE = "Укажите телефон клиента." + MENU_CANCEL_HINT
 ADMIN_MANUAL_DONE = "Запись добавлена вручную."
 ADMIN_BLOCK_DATE = "Введите дату блокировки в формате ДД.ММ.ГГГГ." + MENU_CANCEL_HINT
 ADMIN_BLOCK_INTERVAL = "Введите интервал, например 12:00-13:00." + MENU_CANCEL_HINT
-ADMIN_BLOCK_REASON = "Введите причину или «нет»." + MENU_CANCEL_HINT
+ADMIN_BLOCK_REASON = "Введите причину или «нет» (до 200 символов)." + MENU_CANCEL_HINT
+BLOCK_REASON_MAX = 200
+BLOCK_REASON_TOO_LONG = "Причина слишком длинная: сократите до 200 символов."
 ADMIN_BLOCK_DONE = "Время заблокировано."
 ADMIN_INVALID_DATE = "Не удалось распознать дату. Используйте ДД.ММ.ГГГГ."
 ADMIN_INVALID_INTERVAL = "Используйте интервал ЧЧ:ММ-ЧЧ:ММ, конец должен быть позже начала."
-ADMIN_SERVICE_NAME = "Введите название услуги." + MENU_CANCEL_HINT
-ADMIN_SERVICE_PRICE = "Введите цену в рублях, целым числом." + MENU_CANCEL_HINT
-ADMIN_SERVICE_DURATION = "Введите длительность в минутах." + MENU_CANCEL_HINT
+ADMIN_SERVICE_NAME = "Введите название услуги (до 100 символов)." + MENU_CANCEL_HINT
+ADMIN_SERVICE_PRICE = "Введите цену в рублях, целым числом от 0 до 1 000 000." + MENU_CANCEL_HINT
+ADMIN_SERVICE_DURATION = "Введите длительность в минутах, от 5 до 720." + MENU_CANCEL_HINT
+ADMIN_MANUAL_CONFIRM = "Проверьте запись"
+ADMIN_MANUAL_CREATED = "Запись создана."
+MANUAL_TITLE = "Новая запись"
 ADMIN_SERVICE_DONE = "Услуга сохранена."
 ADMIN_SCHEDULE_DAY = "Введите часы для {day}, например 10:00-19:00, или «выходной»." + MENU_CANCEL_HINT
 ADMIN_SCHEDULE_BREAK = "Введите общий перерыв, например 14:00-14:30, или «нет»." + MENU_CANCEL_HINT
 ADMIN_SCHEDULE_DONE = "Расписание сохранено."
+SCHEDULE_HOURS_PROMPT = "Выберите готовый вариант или введите интервал вручную, например 10:00-19:00."
+SCHEDULE_BREAK_PROMPT = "Выберите готовый вариант, введите интервал вручную, например 14:00-14:30, или «нет»."
+SCHEDULE_INVALID_BREAK_PLACE = "Перерыв должен быть внутри рабочего дня {start}–{end}."
+SCHEDULE_DAY_OFF = "Выходной"
+SCHEDULE_MAKE_OFF = "Сделать выходным"
+SCHEDULE_MAKE_WORK = "Сделать рабочим"
+SCHEDULE_EDIT_HOURS = "Изменить часы"
+SCHEDULE_EDIT_BREAK = "Изменить перерыв"
+SCHEDULE_NO_BREAK = "Без перерыва"
+SCHEDULE_RETRY = "Сохранить снова"
+SCHEDULE_CONFLICTS_RESOLVED = "Конфликты устранены. Теперь можно сохранить расписание."
+
+
+def schedule_day_title(day_name: str, working: bool, start: str, end: str,
+                       break_start: str | None, break_end: str | None) -> str:
+    lines = [f"<b>{day_name.capitalize()}</b>"]
+    if working:
+        lines.append(f"{start}–{end}")
+        lines.append(f"Перерыв: {break_start}–{break_end}" if break_start and break_end else "Перерыва нет")
+    else:
+        lines.append("Выходной день")
+    return "\n".join(lines)
+
+
+def schedule_conflict_text(conflicts, total: int | None = None,
+                           page: int = 0, pages: int = 1) -> str:
+    """Экран конфликтов: записи показываются кнопками, в тексте — только сводка."""
+    count = total if total is not None else len(conflicts)
+    lines = [
+        f"<b>Нужно решить: {count} {plural(count, 'запись', 'записи', 'записей')}</b>",
+        "Выберите запись для переноса или отмены.",
+    ]
+    if pages > 1:
+        lines.append(f"Страница {page + 1} из {pages}")
+    return "\n".join(lines)
 ADMIN_SETTING_VALUE = "Введите новое числовое значение." + MENU_CANCEL_HINT
 ADMIN_SETTING_DONE = "Настройка сохранена."
 ADMIN_CLIENT_CANCELLED = "Мастер отменил вашу запись. Выберите другое время через /start."
+NOTIFY_FAILED = "Клиент не уведомлён — свяжитесь с ним вручную."
+NOTIFY_FAILED_ALERT = "Действие выполнено, но клиент не уведомлён — свяжитесь с ним вручную."
 
 
+MASTER_PANEL = "Панель"
+MASTER_TODAY = "Сегодня"
+MASTER_ADD = "Новая запись"
+# Подписи старых клавиатур остаются рабочими псевдонимами разделов панели.
 MASTER_BOOKINGS = "📋 Записи"
-MASTER_ADD = "➕ Добавить запись"
 MASTER_BLOCK = "🔒 Блок время"
 MASTER_SERVICES = "💅 Услуги"
 MASTER_SCHEDULE = "🕐 Расписание"
@@ -106,18 +238,46 @@ MASTER_SETTINGS = "⚙️ Настройки"
 MASTER_LINK = "🔗 Моя ссылка"
 MASTER_STATS = "📊 Статистика"
 MASTER_DEMO = "🎬 Демо"
+MASTER_MENU_ALIASES = (
+    "🎛 Панель мастера", "📅 Сегодня", "➕ Добавить запись",
+    MASTER_BOOKINGS, MASTER_BLOCK, MASTER_SERVICES, MASTER_SCHEDULE,
+    MASTER_SETTINGS, MASTER_LINK, MASTER_STATS, MASTER_DEMO,
+)
+PANEL_REPLY_HINT = "Быстрые кнопки — под полем ввода. Все разделы собраны в панели."
+
+
+def panel_summary(booking_count: int, free_count: int) -> str:
+    booking_word = plural(booking_count, "запись", "записи", "записей")
+    free_word = plural(free_count, "окно", "окна", "окон")
+    return f"{booking_count} {booking_word} · {free_count} {free_word}"
+
+
+STALE_SCREEN = "Экран устарел. Откройте раздел заново."
+BACK = "Назад"
+BACK_TO_PANEL = "К панели"
+BACK_TO_WEEK = "К неделе"
+CANCEL_ACTION = "Отмена"
 CLIENT_BOOK = "📝 Записаться"
 CLIENT_BOOKINGS = "📋 Мои записи"
 CLIENT_NO_BOOKINGS = "У вас пока нет активных записей. Выберите удобное время — это займёт меньше минуты."
+CLIENT_BOOKINGS_TITLE = "Мои записи"
+CONFIRM_BOOKING = "Подтвердить запись"
+EDIT_NAME = "Изменить имя"
+EDIT_PHONE = "Изменить телефон"
+CANCEL_NO = "Нет, назад"
+
+
+def client_bookings_summary(count: int) -> str:
+    return f"<b>{CLIENT_BOOKINGS_TITLE}</b>\n{count} {plural(count, 'запись', 'записи', 'записей')}"
 CLIENT_MENU_HINT = "Выберите действие кнопками под полем ввода."
-NEXT_BOOKINGS_TODAY = "📋 Записи на сегодня"
-NEXT_ADD_ANOTHER = "➕ Ещё одна запись"
-NEXT_BLOCK = "🔒 Заблокировать время"
-NEXT_ALL_SERVICES = "💅 Все услуги"
-NEXT_LINK = "🔗 Моя ссылка"
-NEXT_SCHEDULE = "🕐 Расписание"
-NEXT_SETTINGS = "⚙️ Настройки"
-NEXT_STATS = "📊 Статистика"
+NEXT_BOOKINGS_TODAY = "Записи на сегодня"
+NEXT_ADD_ANOTHER = "Ещё одна запись"
+NEXT_BLOCK = "Заблокировать время"
+NEXT_ALL_SERVICES = "Все услуги"
+NEXT_LINK = "Моя ссылка"
+NEXT_SCHEDULE = "Расписание"
+NEXT_SETTINGS = "Настройки"
+NEXT_STATS = "Статистика"
 CANCEL_KEEP = "Оставить запись"
 CANCEL_CONFIRM_ADMIN = "Отменить запись {client} на {slot}? Клиент получит уведомление."
 WIDGET_SUBTITLE = "Выберите удобное время"
@@ -129,19 +289,22 @@ def money(value: int) -> str:
 
 
 def done_text(action: str) -> str:
-    return f"✅ Готово: {action}.\nЧто дальше?"
+    return f"{action[:1].upper()}{action[1:]}."
 
 
-DAY_NONWORKING = "Выходной. Свободных окон для записи нет."
-WEEK_SCHEDULE_TITLE = "🕐 Моё расписание"
-DAY_PICK = "📅 Выбрать дату"
-DAY_REVENUE = "💰 Выручка по записи: {amount}"
+DAY_NONWORKING = "Выходной, свободных окон нет"
+WEEK_SCHEDULE_TITLE = "Расписание"
+WEEK_SCHEDULE_HINT = "Выберите день, чтобы изменить часы или перерыв."
+DAY_PICK = "Выбрать дату"
+NO_FREE_DATES = "Свободных дат нет. Запись не изменена."
+NO_FREE_TIME = "Свободного времени нет. Выберите другую дату."
+MANUAL_NO_DATES = "Свободных дат нет."
 
-BLOCK_MENU_TITLE = "🔒 Блоки времени"
-BLOCK_NEW = "➕ Новый блок"
-BLOCKS_MY = "📋 Мои блоки"
-BLOCKS_EMPTY = "Нет запланированных блоков."
-BLOCK_CANCEL = "✖ Отмена"
+BLOCK_MENU_TITLE = "Блокировки"
+BLOCK_NEW = "Новая блокировка"
+BLOCKS_MY = "Мои блоки"
+BLOCKS_EMPTY = "Запланированных блокировок нет."
+BLOCK_CANCEL = "Отмена"
 BLOCK_DELETE_CONFIRM = "Удалить блок {interval} ({reason}) {day}?"
 BLOCK_NOT_FOUND = "Блок не найден."
 
@@ -160,16 +323,29 @@ def day_title(day: date, today: date) -> str:
     weekday = WEEKDAYS[day.weekday()].lower()
     date_text = f"{weekday} {day.day} {MONTHS[day.month - 1]}"
     if day == today:
-        return f"📅 Сегодня, {date_text}"
+        return f"Сегодня, {date_text}"
     if day == today.fromordinal(today.toordinal() + 1):
-        return f"📅 Завтра, {date_text}"
-    return f"📅 {WEEKDAYS[day.weekday()]}, {day.day} {MONTHS[day.month - 1]}"
+        return f"Завтра, {date_text}"
+    return f"{WEEKDAYS[day.weekday()]}, {day.day} {MONTHS[day.month - 1]}"
 
 
-def day_summary(booking_count: int, free_count: int) -> str:
+def day_title_short(day: date, today: date) -> str:
+    """Компактный заголовок дня: «Пт 19.12», «Сегодня · Пт 19.12»."""
+    short = format_day_short(day)
+    if day == today:
+        return f"Сегодня · {short}"
+    if day == today.fromordinal(today.toordinal() + 1):
+        return f"Завтра · {short}"
+    return short
+
+
+def day_summary(booking_count: int, free_count: int, revenue: int = 0) -> str:
     booking_word = plural(booking_count, "запись", "записи", "записей")
-    free_word = plural(free_count, "свободное окно", "свободных окна", "свободных окон")
-    return f"{booking_count} {booking_word} · {free_count} {free_word}"
+    free_word = plural(free_count, "окно", "окна", "окон")
+    line = f"{booking_count} {booking_word} · {free_count} {free_word}"
+    if revenue:
+        line += f" · {money(revenue)}"
+    return line
 
 
 WIDGET_HEADLINE = "💅 Пора обновить маникюр! ✨"
@@ -188,11 +364,11 @@ ASK_NAME += MENU_CANCEL_HINT
 ASK_PHONE += MENU_CANCEL_HINT
 
 
-DEMO_MENU = "🎬 Выберите демо-сценарий. Каждый показывает конкретную выгоду для мастера."
-DEMO_FULL = "▶️ Полный прогон"
-DEMO_BUSY = "📊 Показать перегруженный день"
-DEMO_CLIENT = "🙋‍♀️ Сыграть клиента"
-DEMO_DISABLE = "Выключить ДЕМО и очистить данные"
+DEMO_MENU = "<b>Демо</b>\nКаждый сценарий показывает конкретную выгоду для мастера."
+DEMO_FULL = "Полный прогон"
+DEMO_BUSY = "Перегруженный день"
+DEMO_CLIENT = "Сыграть клиента"
+DEMO_DISABLE = "Выключить демо и очистить данные"
 DEMO_BOOKING_NOTE = "Новая запись: мастер сразу видит клиента и время, без переписки."
 DEMO_REMINDER_NOTE = "Автоматическое напоминание снижает риск забытых визитов."
 DEMO_CLIENT_LINK = "Клиентка открыла ссылку: ей не нужно ждать ответа мастера."

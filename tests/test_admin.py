@@ -2,7 +2,7 @@ from datetime import timedelta
 
 import pytest
 
-from database import SalonDB, db_time, utc_now
+from database import LOCAL_TZ, SalonDB, db_time, utc_now
 
 
 @pytest.fixture
@@ -28,10 +28,11 @@ def test_service_disable_and_delete_preserve_history(db):
 def test_bookings_list_covers_today_and_tomorrow(db):
     database, service_id = db
     now = utc_now()
-    slots = database.next_slots(service_id, limit=2, days=3, now=now)
+    tomorrow = now.astimezone(LOCAL_TZ).date() + timedelta(days=1)
+    slots = database.available_slots(service_id, tomorrow, now)
     client_id = database.create_client(None, "Анна", "+79990000000")
     for index in range(2):
-        database.create_booking(client_id, service_id, slots[0] + timedelta(hours=2 * index), source="manual", now=now)
+        database.create_booking(client_id, service_id, slots[index * 2], source="manual", now=now)
     rows = database.upcoming_bookings(now=now, days=3)
     assert [row["id"] for row in rows] == [1, 2]
     assert rows[0]["client_name"] == "Анна"
@@ -40,8 +41,9 @@ def test_bookings_list_covers_today_and_tomorrow(db):
 def test_statistics_distinguishes_sources_cancellations_and_revenue(db):
     database, service_id = db
     now = utc_now()
-    first_start = database.next_slots(service_id, limit=1, days=3, now=now)[0]
-    starts = [first_start + timedelta(hours=2 * index) for index in range(3)]
+    tomorrow = now.astimezone(LOCAL_TZ).date() + timedelta(days=1)
+    slots = database.available_slots(service_id, tomorrow, now)
+    starts = [slots[0], slots[2], slots[4]]
     link_client = database.upsert_client(100, "Анна", "+79990000000")
     manual_client = database.create_client(None, "Мария", "+79990000001")
     returning_client = database.upsert_client(200, "Ольга", "+79990000002")

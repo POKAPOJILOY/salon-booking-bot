@@ -12,8 +12,12 @@ from aiogram.types import CallbackQuery, Message
 import texts
 from database import SalonDB, SlotUnavailable
 from keyboards import (
+    back_to_confirm_keyboard,
     booking_actions,
+    booking_card_actions,
+    client_bookings_keyboard,
     client_reply_menu,
+    confirm_keyboard,
     dates_keyboard,
     inline_keyboard,
     next_step_keyboard,
@@ -23,7 +27,7 @@ from keyboards import (
     times_keyboard,
 )
 from notifications import notify_master
-from day_widget import refresh_open_day
+from day_widget import safe_refresh_open_day
 
 router = Router()
 
@@ -48,7 +52,8 @@ async def client_menu_interrupt_middleware(handler, event, data):
 
 
 async def refresh_master_day(bot, db: SalonDB, master_id: int, booking) -> None:
-    await refresh_open_day(bot, db, master_id, texts.local_time(booking["start_at"]).date())
+    # Сбой обновления открытого дня не должен маскировать зафиксированное изменение.
+    await safe_refresh_open_day(bot, db, master_id, texts.local_time(booking["start_at"]).date())
 
 
 def menu_interruptible(handler):
@@ -82,17 +87,21 @@ def valid_name(value: str) -> bool:
 
 
 def valid_phone(value: str) -> bool:
+    value = value.strip()
+    # Привычные пробелы, скобки и дефисы; «+» только в начале; буквы запрещены.
+    if not re.fullmatch(r"\+?[\d\s()\-]+", value):
+        return False
     return 10 <= len(re.sub(r"\D", "", value)) <= 15
 
 
 async def answer_or_edit(message, text: str, reply_markup, new_message: bool = False) -> None:
     if new_message:
-        await message.answer(text, reply_markup=reply_markup)
+        await message.answer(text, reply_markup=reply_markup, parse_mode="HTML")
         return
     try:
-        await message.edit_text(text, reply_markup=reply_markup)
+        await message.edit_text(text, reply_markup=reply_markup, parse_mode="HTML")
     except TelegramBadRequest:
-        await message.answer(text, reply_markup=reply_markup)
+        await message.answer(text, reply_markup=reply_markup, parse_mode="HTML")
 
 
 async def show_services(message, state: FSMContext, db: SalonDB, edit: bool = False) -> None:
@@ -138,20 +147,31 @@ async def show_dates(message, state: FSMContext, db: SalonDB, new_message: bool 
 async def show_confirmation(message, state: FSMContext, db: SalonDB) -> None:
     data = await state.get_data()
     service = db.get_service(data["service_id"])
-    booking = {
-        "service_name": service["name"],
-        "price": service["price"],
-        "start_at": data["start_at"],
-        "client_name": data["name"],
-        "phone": data["phone"],
-    }
     await state.set_state(BookingStates.confirm)
-    text = f"{texts.CONFIRM}\n\n{texts.booking_card(booking)}"
-    keyboard = inline_keyboard([("Подтвердить запись", "confirm")])
+    text = f"{texts.CONFIRM}\n\n{texts.confirm_card(data, service)}"
     if isinstance(message, Message):
-        await message.answer(text, reply_markup=keyboard)
+        await message.answer(text, reply_markup=confirm_keyboard(), parse_mode="HTML")
     else:
-        await answer_or_edit(message, text, keyboard)
+        await answer_or_edit(message, text, confirm_keyboard())
+
+
+async def show_booking_card(event, booking) -> None:
+    """Отдельная карточка записи: компактный текст + действия."""
+    text = texts.client_card(booking)
+    markup = booking_card_actions(booking["id"])
+    if isinstance(event, CallbackQuery) or hasattr(event, "message"):
+        await answer_or_edit(event.message, text, markup)
+        await event.answer()
+    else:
+        await event.answer(text, reply_markup=markup, parse_mode="HTML")
+
+
+def owned_booking(db: SalonDB, booking_id: int, tg_id: int):
+    """Запись только её владельца: чужие и устаревшие callback отклоняются."""
+    booking = db.get_booking(booking_id)
+    if not booking or booking["status"] != "active" or booking["tg_id"] != tg_id:
+        return None
+    return booking
 
 
 @menu_interruptible
@@ -208,12 +228,22 @@ async def my_bookings(event, db: SalonDB) -> None:
         else:
             await message.answer(texts.CLIENT_NO_BOOKINGS, reply_markup=keyboard)
         return
-    for booking in rows:
-        await message.answer(
-            texts.booking_card(booking), reply_markup=booking_actions(booking["id"])
-        )
+    text = texts.client_bookings_summary(len(rows))
+    keyboard = client_bookings_keyboard(rows)
     if isinstance(event, CallbackQuery):
+        await answer_or_edit(message, text, keyboard)
         await event.answer()
+    else:
+        await message.answer(text, reply_markup=keyboard, parse_mode="HTML")
+
+
+@router.callback_query(F.data.startswith("cbooking:"))
+async def open_client_booking(callback: CallbackQuery, db: SalonDB) -> None:
+    booking = owned_booking(db, int(callback.data.split(":")[1]), callback.from_user.id)
+    if not booking:
+        await callback.answer(texts.BOOKING_NOT_FOUND, show_alert=True)
+        return
+    await show_booking_card(callback, booking)
 
 
 @router.callback_query(F.data.startswith("service:"))
@@ -230,6 +260,12 @@ async def choose_service(callback: CallbackQuery, state: FSMContext, db: SalonDB
 
 @router.callback_query(F.data == "dates")
 async def back_to_dates(callback: CallbackQuery, state: FSMContext, db: SalonDB) -> None:
+    data = await state.get_data()
+    if not data.get("service_id"):
+        await state.clear()
+        await show_services(callback.message, state, db)
+        await callback.answer(texts.STALE_SCREEN)
+        return
     await show_dates(callback.message, state, db)
     await callback.answer()
 
@@ -237,6 +273,11 @@ async def back_to_dates(callback: CallbackQuery, state: FSMContext, db: SalonDB)
 @router.callback_query(F.data.startswith("date:"))
 async def choose_date(callback: CallbackQuery, state: FSMContext, db: SalonDB) -> None:
     data = await state.get_data()
+    if not data.get("service_id"):
+        await state.clear()
+        await show_services(callback.message, state, db)
+        await callback.answer(texts.STALE_SCREEN)
+        return
     day = date.fromisoformat(callback.data.split(":")[1])
     await state.update_data(day=day.isoformat())
     keyboard = times_keyboard(db, data["service_id"], day)
@@ -255,6 +296,11 @@ async def choose_date(callback: CallbackQuery, state: FSMContext, db: SalonDB) -
 async def choose_time(callback: CallbackQuery, state: FSMContext, db: SalonDB, bot, master_id: int) -> None:
     start_at = datetime.fromisoformat(callback.data.split(":", 1)[1])
     data = await state.get_data()
+    if not data.get("service_id"):
+        await state.clear()
+        await show_services(callback.message, state, db)
+        await callback.answer(texts.STALE_SCREEN)
+        return
     await state.update_data(start_at=start_at.isoformat())
     if data.get("reschedule_id"):
         try:
@@ -265,8 +311,10 @@ async def choose_time(callback: CallbackQuery, state: FSMContext, db: SalonDB, b
             return
         booking = db.get_booking(new_id)
         await state.clear()
-        text = f"{texts.done_text('запись перенесена')}\n\n{texts.booking_card(booking)}"
-        await callback.message.edit_text(text, reply_markup=booking_actions(new_id))
+        text = f"{texts.done_text('запись перенесена')}\n\n{texts.client_card(booking)}"
+        await callback.message.edit_text(
+            text, reply_markup=booking_card_actions(new_id), parse_mode="HTML"
+        )
         await notify_master(bot, master_id, booking, "Запись перенесена")
         await refresh_master_day(bot, db, master_id, booking)
         await callback.answer()
@@ -281,12 +329,17 @@ async def choose_time(callback: CallbackQuery, state: FSMContext, db: SalonDB, b
 
 @menu_interruptible
 @router.message(BookingStates.name)
-async def save_name(message: Message, state: FSMContext) -> None:
+async def save_name(message: Message, state: FSMContext, db: SalonDB) -> None:
     name = (message.text or "").strip()
     if not valid_name(name):
         await message.answer(texts.INVALID_NAME)
         return
-    await state.update_data(name=name)
+    data = await state.get_data()
+    editing = bool(data.get("editing"))
+    await state.update_data(name=name, editing=None)
+    if editing:
+        await show_confirmation(message, state, db)
+        return
     await state.set_state(BookingStates.phone)
     await message.answer(texts.ASK_PHONE, reply_markup=phone_keyboard())
 
@@ -298,20 +351,67 @@ async def save_phone(message: Message, state: FSMContext, db: SalonDB) -> None:
     if not valid_phone(phone):
         await message.answer(texts.INVALID_PHONE, reply_markup=phone_keyboard())
         return
-    await state.update_data(phone=phone)
-    await message.answer("Контакт сохранён.", reply_markup=client_reply_menu())
+    data = await state.get_data()
+    editing = bool(data.get("editing"))
+    await state.update_data(phone=phone, editing=None)
+    if not editing:
+        await message.answer("Контакт сохранён.", reply_markup=client_reply_menu())
     await show_confirmation(message, state, db)
+
+
+def confirmation_ready(data) -> bool:
+    return all(data.get(key) for key in ("service_id", "start_at", "name", "phone"))
+
+
+@router.callback_query(F.data == "edit_name", BookingStates.confirm)
+async def edit_name(callback: CallbackQuery, state: FSMContext) -> None:
+    if not confirmation_ready(await state.get_data()):
+        await callback.answer(texts.STALE_SCREEN, show_alert=True)
+        return
+    await state.update_data(editing=True)
+    await state.set_state(BookingStates.name)
+    await callback.message.edit_text(texts.ASK_NAME, reply_markup=back_to_confirm_keyboard())
+    await callback.answer()
+
+
+@router.callback_query(F.data == "edit_phone", BookingStates.confirm)
+async def edit_phone(callback: CallbackQuery, state: FSMContext) -> None:
+    if not confirmation_ready(await state.get_data()):
+        await callback.answer(texts.STALE_SCREEN, show_alert=True)
+        return
+    await state.update_data(editing=True)
+    await state.set_state(BookingStates.phone)
+    await callback.message.edit_text(
+        texts.ASK_PHONE, reply_markup=back_to_confirm_keyboard()
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "confirm_back")
+async def confirm_back(callback: CallbackQuery, state: FSMContext, db: SalonDB) -> None:
+    """Возврат из редактирования без изменений: служебные данные FSM не трогаем."""
+    if not confirmation_ready(await state.get_data()):
+        await callback.answer(texts.STALE_SCREEN, show_alert=True)
+        return
+    await state.update_data(editing=None)
+    await show_confirmation(callback.message, state, db)
+    await callback.answer()
 
 
 @router.callback_query(F.data == "confirm", BookingStates.confirm)
 async def confirm_booking(callback: CallbackQuery, state: FSMContext, db: SalonDB, bot, master_id: int) -> None:
     data = await state.get_data()
-    client_id = data.get("client_id") or db.upsert_client(
-        callback.from_user.id, data["name"], data["phone"]
-    )
+    if not confirmation_ready(data):
+        await state.clear()
+        await show_services(callback.message, state, db)
+        await callback.answer(texts.STALE_SCREEN)
+        return
+    # Клиент и бронь создаются одной транзакцией: при занятом слоте профиль не меняется.
     try:
-        booking_id = db.create_booking(
-            client_id,
+        booking_id = db.create_client_with_booking(
+            callback.from_user.id,
+            data["name"],
+            data["phone"],
             data["service_id"],
             datetime.fromisoformat(data["start_at"]),
             source=data.get("source", "link"),
@@ -323,8 +423,10 @@ async def confirm_booking(callback: CallbackQuery, state: FSMContext, db: SalonD
         return
     booking = db.get_booking(booking_id)
     await state.clear()
-    text = f"{texts.done_text('запись создана')}\n\n{texts.booking_card(booking)}"
-    await callback.message.edit_text(text, reply_markup=booking_actions(booking_id))
+    text = f"{texts.done_text('запись создана')}\n\n{texts.client_card(booking)}"
+    await callback.message.edit_text(
+        text, reply_markup=booking_card_actions(booking_id), parse_mode="HTML"
+    )
     await notify_master(bot, master_id, booking)
     await refresh_master_day(bot, db, master_id, booking)
     await callback.answer()
@@ -333,8 +435,8 @@ async def confirm_booking(callback: CallbackQuery, state: FSMContext, db: SalonD
 @router.callback_query(F.data.startswith("reschedule:"))
 async def reschedule(callback: CallbackQuery, state: FSMContext, db: SalonDB) -> None:
     booking_id = int(callback.data.split(":")[1])
-    booking = db.get_booking(booking_id)
-    if not booking or booking["status"] != "active" or booking["tg_id"] != callback.from_user.id:
+    booking = owned_booking(db, booking_id, callback.from_user.id)
+    if not booking:
         await callback.answer(texts.BOOKING_NOT_FOUND, show_alert=True)
         return
     await state.set_data({
@@ -352,30 +454,28 @@ async def reschedule(callback: CallbackQuery, state: FSMContext, db: SalonDB) ->
 @router.callback_query(F.data.startswith("cancel:"))
 async def cancel_request(callback: CallbackQuery, db: SalonDB) -> None:
     booking_id = int(callback.data.split(":")[1])
-    booking = db.get_booking(booking_id)
-    if not booking or booking["status"] != "active" or booking["tg_id"] != callback.from_user.id:
+    booking = owned_booking(db, booking_id, callback.from_user.id)
+    if not booking:
         await callback.answer(texts.BOOKING_NOT_FOUND, show_alert=True)
         return
     keyboard = inline_keyboard([
         ("Да, отменить", f"cancel_yes:{booking_id}"),
-        ("Оставить запись", f"cancel_no:{booking_id}"),
+        (texts.CANCEL_NO, f"cancel_no:{booking_id}"),
     ])
     await callback.message.edit_text(
-        f"{texts.CANCEL_QUESTION}\n\n{texts.booking_card(booking)}", reply_markup=keyboard
+        f"{texts.CANCEL_QUESTION}\n\n{texts.client_card(booking)}",
+        reply_markup=keyboard, parse_mode="HTML",
     )
     await callback.answer()
 
 
 @router.callback_query(F.data.startswith("cancel_no:"))
 async def cancel_no(callback: CallbackQuery, db: SalonDB) -> None:
-    booking = db.get_booking(int(callback.data.split(":")[1]))
-    if not booking or booking["status"] != "active" or booking["tg_id"] != callback.from_user.id:
+    booking = owned_booking(db, int(callback.data.split(":")[1]), callback.from_user.id)
+    if not booking:
         await callback.answer(texts.BOOKING_NOT_FOUND, show_alert=True)
         return
-    await callback.message.edit_text(
-        texts.confirmation(booking), reply_markup=booking_actions(booking["id"])
-    )
-    await callback.answer()
+    await show_booking_card(callback, booking)
 
 
 @router.callback_query(F.data.startswith("cancel_yes:"))

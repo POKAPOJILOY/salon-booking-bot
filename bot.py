@@ -17,6 +17,22 @@ def polling_updates(dp: Dispatcher) -> list[str]:
     return [*dp.resolve_used_update_types(), "widget_query"]
 
 
+def _webapp_crashed(task: "asyncio.Task") -> None:
+    """HTTP-сервер Mini App неожиданно завершился: лог и отключение WebApp-ссылок.
+
+    Штатная остановка (cancel при shutdown бота) сбоем не считается.
+    Все экраны читают config.WEBAPP_PUBLIC_URL динамически, поэтому после
+    сброса новые сообщения строятся по текстовому fallback.
+    """
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is None:
+        return
+    logging.error("HTTP-сервер Mini App завершился с ошибкой: %s", exc, exc_info=exc)
+    config.WEBAPP_PUBLIC_URL = ""
+
+
 async def main() -> None:
     if not BOT_TOKEN or not MASTER_ID:
         raise SystemExit("Заполните BOT_TOKEN и MASTER_ID в файле .env")
@@ -35,6 +51,7 @@ async def main() -> None:
         webapp_task = asyncio.ensure_future(
             webapp.run(bot, db, MASTER_ID, BOT_TOKEN, config.WEBAPP_PORT)
         )
+        webapp_task.add_done_callback(_webapp_crashed)
     try:
         await dp.start_polling(
             bot, db=db, master_id=MASTER_ID, allowed_updates=polling_updates(dp)

@@ -65,14 +65,22 @@ async def test_block_appears_in_list_and_deletes_with_confirmation(db):
 
     query = callback("admin_blocks")
     await admin.blocks_list(query, db)
-    text = query.message.edit_text.await_args.args[0]
-    assert "Личное" in text and "19:30–20:00" in text
-    callbacks = [
+    markup = query.message.edit_text.await_args.kwargs["reply_markup"]
+    labels = [button.text for row in markup.inline_keyboard for button in row]
+    assert any("19:30–20:00" in label for label in labels)
+    callbacks = [button.callback_data for row in markup.inline_keyboard for button in row]
+    assert f"block_card:{block_id}" in callbacks
+
+    card = callback(f"block_card:{block_id}")
+    await admin.block_card_open(card, db)
+    card_text = card.message.edit_text.await_args.args[0]
+    assert "Личное" in card_text and "19:30–20:00" in card_text
+    card_callbacks = [
         button.callback_data
-        for row in query.message.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
+        for row in card.message.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
         for button in row
     ]
-    assert f"block_delete:{block_id}" in callbacks
+    assert f"block_delete:{block_id}" in card_callbacks
 
     confirm = callback(f"block_delete:{block_id}")
     await admin.block_delete_confirm(confirm, db)
@@ -92,7 +100,9 @@ async def test_block_appears_in_list_and_deletes_with_confirmation(db):
 async def test_empty_blocks_list_shows_hint(db):
     query = callback("admin_blocks")
     await admin.blocks_list(query, db)
-    assert query.message.edit_text.await_args.args[0] == texts.BLOCKS_EMPTY
+    assert query.message.edit_text.await_args.args[0] == (
+        f"<b>{texts.BLOCK_MENU_TITLE}</b>\n{texts.BLOCKS_EMPTY}"
+    )
 
 
 @pytest.mark.asyncio
