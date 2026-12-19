@@ -351,11 +351,9 @@ async def save_phone(message: Message, state: FSMContext, db: SalonDB) -> None:
     if not valid_phone(phone):
         await message.answer(texts.INVALID_PHONE, reply_markup=phone_keyboard())
         return
-    data = await state.get_data()
-    editing = bool(data.get("editing"))
     await state.update_data(phone=phone, editing=None)
-    if not editing:
-        await message.answer("Контакт сохранён.", reply_markup=client_reply_menu())
+    # Reply-клавиатуру контакта всегда заменяем обычным меню клиента.
+    await message.answer("Контакт сохранён.", reply_markup=client_reply_menu())
     await show_confirmation(message, state, db)
 
 
@@ -368,7 +366,7 @@ async def edit_name(callback: CallbackQuery, state: FSMContext) -> None:
     if not confirmation_ready(await state.get_data()):
         await callback.answer(texts.STALE_SCREEN, show_alert=True)
         return
-    await state.update_data(editing=True)
+    await state.update_data(editing="name")
     await state.set_state(BookingStates.name)
     await callback.message.edit_text(texts.ASK_NAME, reply_markup=back_to_confirm_keyboard())
     await callback.answer()
@@ -379,11 +377,14 @@ async def edit_phone(callback: CallbackQuery, state: FSMContext) -> None:
     if not confirmation_ready(await state.get_data()):
         await callback.answer(texts.STALE_SCREEN, show_alert=True)
         return
-    await state.update_data(editing=True)
+    await state.update_data(editing="phone")
     await state.set_state(BookingStates.phone)
     await callback.message.edit_text(
         texts.ASK_PHONE, reply_markup=back_to_confirm_keyboard()
     )
+    # Inline «Назад» и reply-кнопка контакта не умещаются в одно сообщение:
+    # отдельное короткое сообщение несёт phone_keyboard (request_contact).
+    await callback.message.answer(texts.ASK_PHONE_SHARE, reply_markup=phone_keyboard())
     await callback.answer()
 
 
@@ -393,7 +394,11 @@ async def confirm_back(callback: CallbackQuery, state: FSMContext, db: SalonDB) 
     if not confirmation_ready(await state.get_data()):
         await callback.answer(texts.STALE_SCREEN, show_alert=True)
         return
+    was_phone = (await state.get_data()).get("editing") == "phone"
     await state.update_data(editing=None)
+    if was_phone:
+        # Убираем reply-клавиатуру отправки контакта с экрана.
+        await callback.message.answer(texts.BACK_NO_CHANGES, reply_markup=client_reply_menu())
     await show_confirmation(callback.message, state, db)
     await callback.answer()
 

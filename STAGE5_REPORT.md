@@ -100,6 +100,38 @@ pending_schedule, SB-03/04/05/07. Обратная совместимость ca
   cloudflared.exe, urls.txt и zip-артефактов.
 - SHA-256: см. финальное сообщение/коммит.
 
+## Stage 5.1 — исправление edit_phone после приёмки
+
+Дефект: `edit_phone` показывал ASK_PHONE («…поделитесь контактом кнопкой
+ниже»), но reply-клавиатуру с request_contact не отправлял — в живом
+Telegram кнопки «Поделиться контактом» не было.
+
+Исправление (client.py, texts.py):
+- флаг `editing` теперь хранит поле («name»/«phone»), а не bool;
+- `edit_phone`: inline-сообщение с ASK_PHONE + «Назад» и отдельное короткое
+  сообщение ASK_PHONE_SHARE с `phone_keyboard()` (request_contact=True) —
+  inline и reply клавиатуры в одном сообщении Telegram не совмещаются;
+- `save_phone`: после успешного ввода (ручного или контактом) всегда
+  восстанавливается `client_reply_menu()` — клавиатура контакта не остаётся
+  на экране подтверждения;
+- `confirm_back`: при возврате именно из редактирования телефона —
+  короткое сообщение BACK_NO_CHANGES с `client_reply_menu()`; при возврате
+  из редактирования имени лишних сообщений нет;
+- ручной ввод, «Назад» без изменений, FSM-данные (service_id, start_at,
+  name, source, reinvited_from_id, client_id) не тронуты.
+
+Новые dispatcher UI-тесты (tests/test_stage5.py, 24 теста всего):
+кнопка request_contact реально приходит SendMessage с ReplyKeyboardMarkup;
+восстановление client_reply_menu после ручного ввода, после контакта и
+после confirm_back; сохранение данных при возврате без изменений;
+подтверждение после редактирования создаёт одну запись с новым телефоном.
+
+Тесты после исправления: **333 passed × 4 окружения** (обычное, TZ=UTC,
+TZ=Asia/Tokyo, TZ=America/New_York), 0 failed.
+
+Архив исправления: `salon-booking-bot-stage5-1.zip`
+(SHA-256 — в финальном сообщении/коммите).
+
 ## Известные ограничения
 
 - Живой Telegram прогон не выполнялся (production polling не запускался);

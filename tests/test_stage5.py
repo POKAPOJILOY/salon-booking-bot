@@ -1,7 +1,7 @@
 """Stage 5: клиентский Telegram-интерфейс — список записей, карточка,
 перенос/отмена, редактирование контактов на подтверждении (SB-12)."""
 
-from datetime import datetime, timedelta
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -10,6 +10,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.base import StorageKey
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.methods import SendMessage
+from aiogram.types import Chat, Contact, Message, ReplyKeyboardMarkup, Update, User
 
 import client as client_module
 import config
@@ -369,7 +370,7 @@ async def test_edit_name_and_confirm_preserves_reinvite_data(db):
     query = callback("edit_name")
     await edit_name(query, state)
     assert await state.get_state() == BookingStates.name.state
-    assert (await state.get_data())["editing"] is True
+    assert (await state.get_data())["editing"] == "name"
     await save_name(message("Ольга"), state, database)
     data = await state.get_data()
     assert data["name"] == "Ольга"
@@ -474,3 +475,128 @@ async def test_choose_date_without_free_times_alerts(db):
     query = callback(f"date:{day.isoformat()}")
     await choose_date(query, state, database)
     query.answer.assert_awaited_with(texts.NO_TIMES, show_alert=True)
+
+
+# ------------------------------------------------------------- UI edit_phone (dispatcher)
+
+async def reach_confirmation(harness, database, service_id, bot, dp, uid=100):
+    """Полный fallback: услуга → дата → время → имя → телефон → подтверждение."""
+    await dp.feed_update(bot, incoming(texts.CLIENT_BOOK, user_id=uid), db=database, master_id=1)
+    await dp.feed_update(bot, click(f"service:{service_id}", user_id=uid), db=database, master_id=1)
+    start = database.next_slots(service_id, limit=1)[0]
+    day = local_time(start.isoformat()).date()
+    await dp.feed_update(bot, click(f"date:{day.isoformat()}", user_id=uid), db=database, master_id=1)
+    await dp.feed_update(bot, click(f"time:{start.isoformat()}", user_id=uid), db=database, master_id=1)
+    await dp.feed_update(bot, incoming("Анна", user_id=uid), db=database, master_id=1)
+    await dp.feed_update(bot, incoming("+79990000000", user_id=uid), db=database, master_id=1)
+    return start
+
+
+def contact_update(uid, phone):
+    return Update(
+        update_id=42,
+        message=Message(
+            message_id=42, date=datetime.now(),
+            chat=Chat(id=uid, type="private"),
+            from_user=User(id=uid, is_bot=False, first_name="Анна"),
+            contact=Contact(phone_number=phone, first_name="Анна"),
+        ),
+    )
+
+
+def new_send_messages(session, marker):
+    return [c for c in session.calls[marker:] if isinstance(c, SendMessage)]
+
+
+def contact_keyboard(call):
+    markup = call.reply_markup
+    if not isinstance(markup, ReplyKeyboardMarkup):
+        return None
+    for row in markup.keyboard:
+        for button in row:
+            if button.request_contact:
+                return button
+    return None
+
+
+def is_client_reply_menu(call):
+    markup = call.reply_markup
+    if not isinstance(markup, ReplyKeyboardMarkup):
+        return False
+    labels = [b.text for row in markup.keyboard for b in row]
+    return labels == [texts.CLIENT_BOOK, texts.CLIENT_BOOKINGS]
+
+
+@pytest.mark.asyncio
+async def test_edit_phone_sends_contact_keyboard_and_restores_menu(harness, monkeypatch):
+    monkeypatch.setattr(config, "WEBAPP_PUBLIC_URL", "")
+    database, service_id, bot, session, storage, dp = harness
+    uid = 100
+    await reach_confirmation(harness, database, service_id, bot, dp)
+    key = StorageKey(bot_id=1, chat_id=uid, user_id=uid)
+    assert await storage.get_state(key) == BookingStates.confirm.state
+
+    marker = len(session.calls)
+    await dp.feed_update(bot, click("edit_phone", user_id=uid), db=database, master_id=1)
+    sent = new_send_messages(session, marker)
+    assert any(contact_keyboard(c) for c in sent), (
+        "пользователь реально получает кнопку «Поделиться контактом»"
+    )
+    assert await storage.get_state(key) == BookingStates.phone.state
+
+    marker = len(session.calls)
+    await dp.feed_update(bot, incoming("+7 999 111-22-33", user_id=uid), db=database, master_id=1)
+    sent = new_send_messages(session, marker)
+    assert any(is_client_reply_menu(c) for c in sent), (
+        "после ручного ввода восстанавливается обычное меню клиента"
+    )
+    assert all(not contact_keyboard(c) for c in sent if is_client_reply_menu(c))
+    assert await storage.get_state(key) == BookingStates.confirm.state
+
+    await dp.feed_update(bot, click("confirm", user_id=uid), db=database, master_id=1)
+    booking = database.get_booking(1)
+    assert booking["phone"] == "+7 999 111-22-33"
+    assert booking["client_name"] == "Анна"
+    assert database.conn.execute("SELECT COUNT(*) c FROM bookings").fetchone()["c"] == 1
+
+
+@pytest.mark.asyncio
+async def test_edit_phone_via_contact_restores_menu(harness, monkeypatch):
+    monkeypatch.setattr(config, "WEBAPP_PUBLIC_URL", "")
+    database, service_id, bot, session, storage, dp = harness
+    uid = 100
+    await reach_confirmation(harness, database, service_id, bot, dp)
+    await dp.feed_update(bot, click("edit_phone", user_id=uid), db=database, master_id=1)
+    marker = len(session.calls)
+    await dp.feed_update(bot, contact_update(uid, "+79991112233"), db=database, master_id=1)
+    sent = new_send_messages(session, marker)
+    assert any(is_client_reply_menu(c) for c in sent), (
+        "после отправки контакта восстанавливается обычное меню клиента"
+    )
+    key = StorageKey(bot_id=1, chat_id=uid, user_id=uid)
+    assert (await storage.get_data(key))["phone"] == "+79991112233"
+    await dp.feed_update(bot, click("confirm", user_id=uid), db=database, master_id=1)
+    assert database.get_booking(1)["phone"] == "+79991112233"
+
+
+@pytest.mark.asyncio
+async def test_confirm_back_restores_menu_and_preserves_data(harness, monkeypatch):
+    monkeypatch.setattr(config, "WEBAPP_PUBLIC_URL", "")
+    database, service_id, bot, session, storage, dp = harness
+    uid = 100
+    start = await reach_confirmation(harness, database, service_id, bot, dp)
+    await dp.feed_update(bot, click("edit_phone", user_id=uid), db=database, master_id=1)
+    marker = len(session.calls)
+    await dp.feed_update(bot, click("confirm_back", user_id=uid), db=database, master_id=1)
+    sent = new_send_messages(session, marker)
+    assert any(is_client_reply_menu(c) for c in sent), (
+        "при возврате «Назад» reply-клавиатура контакта убирается"
+    )
+    key = StorageKey(bot_id=1, chat_id=uid, user_id=uid)
+    data = await storage.get_data(key)
+    assert data["name"] == "Анна"
+    assert data["phone"] == "+79990000000"
+    assert data["service_id"] == service_id
+    assert data["start_at"] == start.isoformat()
+    assert data.get("editing") is None
+    assert await storage.get_state(key) == BookingStates.confirm.state
