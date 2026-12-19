@@ -7,7 +7,8 @@ from aiogram import Bot, Dispatcher
 import admin
 import client
 import config
-from config import BOT_TOKEN, MASTER_ID
+from backup import AutoBackup, is_file_db
+from config import BOT_TOKEN, DB_PATH, MASTER_ID
 from database import SalonDB
 from scheduler import scheduler_loop
 from widget import handle_widget_update
@@ -43,7 +44,9 @@ async def main() -> None:
     dp.include_router(admin.router)
     dp.include_router(client.router)
     dp.update.register(handle_widget_update)
-    task = asyncio.create_task(scheduler_loop(bot, db, MASTER_ID))
+    # Автобэкапы только для файловой БД; :memory: (тесты) не копируется.
+    backup_runner = AutoBackup(DB_PATH) if is_file_db(DB_PATH) else None
+    task = asyncio.create_task(scheduler_loop(bot, db, MASTER_ID, backup_runner=backup_runner))
     webapp_task = None
     if config.WEBAPP_PUBLIC_URL:
         import webapp

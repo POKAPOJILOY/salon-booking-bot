@@ -22,6 +22,7 @@ from keyboards import (
     inline_keyboard,
     next_step_keyboard,
     phone_keyboard,
+    reschedule_confirm_keyboard,
     services_keyboard,
     start_webapp_keyboard,
     times_keyboard,
@@ -77,6 +78,7 @@ class BookingStates(StatesGroup):
     name = State()
     phone = State()
     confirm = State()
+    reschedule_confirm = State()
 
 
 def valid_name(value: str) -> bool:
@@ -153,6 +155,18 @@ async def show_confirmation(message, state: FSMContext, db: SalonDB) -> None:
         await message.answer(text, reply_markup=confirm_keyboard(), parse_mode="HTML")
     else:
         await answer_or_edit(message, text, confirm_keyboard())
+
+
+async def show_reschedule_confirmation(message, state: FSMContext, db: SalonDB, booking) -> None:
+    """SB-01: экран «было/станет» перед окончательным переносом записи."""
+    data = await state.get_data()
+    service = db.get_service(booking["service_id"])
+    await state.set_state(BookingStates.reschedule_confirm)
+    text = (
+        f"{texts.RESCHEDULE_CONFIRM}\n\n"
+        f"{texts.reschedule_confirm_card(booking, data['start_at'], service)}"
+    )
+    await answer_or_edit(message, text, reschedule_confirm_keyboard())
 
 
 async def show_booking_card(event, booking) -> None:
@@ -303,20 +317,13 @@ async def choose_time(callback: CallbackQuery, state: FSMContext, db: SalonDB, b
         return
     await state.update_data(start_at=start_at.isoformat())
     if data.get("reschedule_id"):
-        try:
-            new_id = db.reschedule_booking(data["reschedule_id"], start_at)
-        except (ValueError, SlotUnavailable):
-            await callback.answer(texts.SLOT_TAKEN, show_alert=True)
-            await show_dates(callback.message, state, db)
+        # SB-01: перенос не выполняется сразу — сначала экран подтверждения.
+        booking = owned_booking(db, data["reschedule_id"], callback.from_user.id)
+        if not booking:
+            await state.clear()
+            await callback.answer(texts.BOOKING_NOT_FOUND, show_alert=True)
             return
-        booking = db.get_booking(new_id)
-        await state.clear()
-        text = f"{texts.done_text('запись перенесена')}\n\n{texts.client_card(booking)}"
-        await callback.message.edit_text(
-            text, reply_markup=booking_card_actions(new_id), parse_mode="HTML"
-        )
-        await notify_master(bot, master_id, booking, "Запись перенесена")
-        await refresh_master_day(bot, db, master_id, booking)
+        await show_reschedule_confirmation(callback.message, state, db, booking)
         await callback.answer()
         return
     if data.get("name") and data.get("phone"):
@@ -454,6 +461,79 @@ async def reschedule(callback: CallbackQuery, state: FSMContext, db: SalonDB) ->
     })
     await show_dates(callback.message, state, db)
     await callback.answer()
+
+
+@router.callback_query(F.data == "reschedule_confirm", BookingStates.reschedule_confirm)
+async def confirm_reschedule(callback: CallbackQuery, state: FSMContext, db: SalonDB, bot, master_id: int) -> None:
+    """SB-01: окончательный перенос — только после явного подтверждения."""
+    data = await state.get_data()
+    booking_id = data.get("reschedule_id")
+    start_raw = data.get("start_at")
+    if not booking_id or not start_raw:
+        await state.clear()
+        await callback.answer(texts.STALE_SCREEN, show_alert=True)
+        return
+    # Повторная проверка перед изменением: запись активна и принадлежит клиенту.
+    booking = db.get_booking(booking_id)
+    if not booking or booking["status"] != "active" or booking["tg_id"] != callback.from_user.id:
+        await state.clear()
+        await callback.answer(texts.BOOKING_NOT_FOUND, show_alert=True)
+        return
+    try:
+        # Атомарная операция со встроенной проверкой доступности слота.
+        new_id = db.reschedule_booking(booking_id, datetime.fromisoformat(start_raw))
+    except SlotUnavailable:
+        # Старая запись не изменилась: предлагаем актуальные даты заново.
+        await state.update_data(start_at=None)
+        await callback.answer(texts.SLOT_TAKEN, show_alert=True)
+        await show_dates(callback.message, state, db)
+        return
+    except ValueError:
+        await state.clear()
+        await callback.answer(texts.BOOKING_NOT_FOUND, show_alert=True)
+        return
+    booking = db.get_booking(new_id)
+    await state.clear()
+    text = f"{texts.done_text('запись перенесена')}\n\n{texts.client_card(booking)}"
+    await callback.message.edit_text(
+        text, reply_markup=booking_card_actions(new_id), parse_mode="HTML"
+    )
+    await notify_master(bot, master_id, booking, "Запись перенесена")
+    await refresh_master_day(bot, db, master_id, booking)
+    await callback.answer()
+
+
+@router.callback_query(F.data == "reschedule_back", BookingStates.reschedule_confirm)
+async def reschedule_back(callback: CallbackQuery, state: FSMContext, db: SalonDB) -> None:
+    """SB-01: возврат к выбору времени без изменения записи и данных сценария."""
+    data = await state.get_data()
+    day = None
+    if data.get("day"):
+        try:
+            day = date.fromisoformat(data["day"])
+        except ValueError:
+            day = None
+    if not data.get("reschedule_id") or not data.get("service_id") or day is None:
+        await show_dates(callback.message, state, db)
+        await callback.answer()
+        return
+    keyboard = times_keyboard(db, data["service_id"], day)
+    if len(keyboard.inline_keyboard) == 1:  # только «← Другая дата»
+        await show_dates(callback.message, state, db)
+        await callback.answer(texts.NO_TIMES, show_alert=True)
+        return
+    await state.set_state(BookingStates.time)
+    await callback.message.edit_text(
+        f"{texts.format_day(day)}\n{texts.CHOOSE_TIME}", reply_markup=keyboard
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.in_({"reschedule_confirm", "reschedule_back"}))
+async def reschedule_confirm_stale(callback: CallbackQuery, state: FSMContext) -> None:
+    """Кнопки устаревшего экрана (диалог завершён или сброшен)."""
+    await state.clear()
+    await callback.answer(texts.STALE_SCREEN, show_alert=True)
 
 
 @router.callback_query(F.data.startswith("cancel:"))

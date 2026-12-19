@@ -23,6 +23,7 @@ from client import (
     choose_time,
     confirm_booking,
     confirm_back,
+    confirm_reschedule,
     edit_name,
     edit_phone,
     my_bookings,
@@ -270,6 +271,7 @@ async def test_stale_cancel_yes_after_cancel(db):
 
 @pytest.mark.asyncio
 async def test_reschedule_success_shows_updated_card(db):
+    """SB-01: выбор времени показывает подтверждение, перенос — после «Подтвердить»."""
     database, service_id = db
     slots = database.next_slots(service_id, limit=6)
     booking_id = active_booking(database, service_id, slot=slots[0])
@@ -280,16 +282,26 @@ async def test_reschedule_success_shows_updated_card(db):
     assert data["name"] == "Анна" and data["phone"] == "+79990000000"
     query = callback(f"time:{slots[3].isoformat()}")
     await choose_time(query, state, database, FakeBot(), 1)
+    # Запись ещё не изменилась: экран подтверждения со старым и новым временем.
+    assert database.get_booking(booking_id)["start_at"] == slots[0].isoformat()
+    assert await state.get_state() == BookingStates.reschedule_confirm.state
     text = last_edit_text(query)
+    old_time = local_time(slots[0].isoformat()).strftime("%H:%M")
     new_time = local_time(slots[3].isoformat()).strftime("%H:%M")
+    assert "перенос" in text.lower() and old_time in text and new_time in text
+    # Подтверждение выполняет перенос и показывает обновлённую карточку.
+    confirm_query = callback("reschedule_confirm")
+    await confirm_reschedule(confirm_query, state, database, FakeBot(), 1)
+    text = last_edit_text(confirm_query)
     assert "перенесена" in text and new_time in text
-    callbacks = [b.callback_data for row in last_markup(query).inline_keyboard for b in row]
+    callbacks = [b.callback_data for row in last_markup(confirm_query).inline_keyboard for b in row]
     assert f"reschedule:{booking_id + 1}" in callbacks or "client_bookings" in callbacks
     assert (await state.get_data()) == {}
 
 
 @pytest.mark.asyncio
 async def test_reschedule_slot_taken_keeps_booking(db):
+    """SB-01: слот заняли между выбором времени и подтверждением переноса."""
     database, service_id = db
     slots = database.next_slots(service_id, limit=3)
     booking_id = active_booking(database, service_id, slot=slots[0])
@@ -298,7 +310,11 @@ async def test_reschedule_slot_taken_keeps_booking(db):
     await reschedule(callback(f"reschedule:{booking_id}"), state, database)
     query = callback(f"time:{slots[2].isoformat()}")
     await choose_time(query, state, database, FakeBot(), 1)
-    query.answer.assert_awaited_with(texts.SLOT_TAKEN, show_alert=True)
+    # На выборе времени записи ещё не трогаем: ошибка всплывёт на подтверждении.
+    assert database.get_booking(booking_id)["start_at"] == slots[0].isoformat()
+    confirm_query = callback("reschedule_confirm")
+    await confirm_reschedule(confirm_query, state, database, FakeBot(), 1)
+    confirm_query.answer.assert_awaited_with(texts.SLOT_TAKEN, show_alert=True)
     booking = database.get_booking(booking_id)
     assert booking["status"] == "active"
     assert booking["start_at"] == slots[0].isoformat()

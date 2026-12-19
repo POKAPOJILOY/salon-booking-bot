@@ -154,6 +154,14 @@ def confirm_keyboard() -> InlineKeyboardMarkup:
     ])
 
 
+def reschedule_confirm_keyboard() -> InlineKeyboardMarkup:
+    """SB-01: подтверждение переноса или возврат к выбору времени."""
+    return inline_keyboard([
+        (texts.RESCHEDULE_CONFIRM_BUTTON, "reschedule_confirm"),
+        (texts.BACK, "reschedule_back"),
+    ])
+
+
 def back_to_confirm_keyboard() -> InlineKeyboardMarkup:
     return inline_keyboard([(texts.BACK, "confirm_back")])
 

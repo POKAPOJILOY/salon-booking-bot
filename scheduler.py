@@ -89,10 +89,21 @@ async def process_pending(
                     conn.execute("UPDATE bookings SET reinvite_sent = 1 WHERE id = ?", (booking["id"],))
 
 
-async def scheduler_loop(bot, db: SalonDB, master_id: int) -> None:
-    while True:
+async def scheduler_tick(bot, db: SalonDB, master_id: int, backup_runner=None) -> None:
+    """Одна итерация планировщика: напоминания/reinvites и, если наступил
+    срок, резервная копия. Сбой бэкапа не влияет на уведомления и наоборот."""
+    try:
+        await process_pending(bot, db, master_id)
+    except Exception:
+        logging.exception("Ошибка фоновой обработки записей")
+    if backup_runner is not None:
         try:
-            await process_pending(bot, db, master_id)
+            await backup_runner.backup_if_due()
         except Exception:
-            logging.exception("Ошибка фоновой обработки записей")
+            logging.exception("Ошибка резервного копирования")
+
+
+async def scheduler_loop(bot, db: SalonDB, master_id: int, backup_runner=None) -> None:
+    while True:
+        await scheduler_tick(bot, db, master_id, backup_runner)
         await asyncio.sleep(60)

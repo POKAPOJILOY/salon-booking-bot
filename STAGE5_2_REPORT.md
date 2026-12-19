@@ -75,7 +75,7 @@ TZ=America/New_York), 0 failed. Было 333, стало 345.
 
 `salon-booking-bot-stage5-2-1.zip` — 169 файлов, без .env, токенов, .git,
 .venv, баз, WAL/SHM, кэшей, логов, cloudflared.exe, urls.txt, zip-артефактов.
-SHA-256: `c79db59d43ab0e0cb370aea4dbf39f1ba2d86c22beec3f627752182b31a46fa4`.
+SHA-256: `03a84694accf9c50307e1b25e4f3ea952b154c2f34b869bf121b2e1a888ffdab`.
 
 ## Исправление 5.2.1 (после визуальной приёмки)
 

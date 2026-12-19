@@ -7,6 +7,9 @@ __pycache__/
 *.db-journal
 *.db-wal
 *.db-shm
+*.sqlite
+*.sqlite3
+backups/
 local_demo/urls.txt
 salon-booking-bot-stage1.zip
 local_demo/cloudflared.exe

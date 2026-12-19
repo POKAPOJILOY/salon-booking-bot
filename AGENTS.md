@@ -6,8 +6,9 @@ Telegram-бот записи к мастеру маникюра (aiogram 3 + SQL
 - `bot.py` — точка входа, запуск polling.
 - `config.py` — env: BOT_TOKEN, MASTER_ID, TZ, DB_PATH, DEMO; необязательные MASTER_DISPLAY_NAME, MASTER_TAGLINE, MASTER_PHOTO_URL (шапка Mini App).
 - `database.py` — SQLite: схема, записи, блоки, реинвайты (INVITE_AFTER_DAYS=21).
-- `client.py` — сценарии клиента (запись, «Мои записи» кнопками + карточка, перенос, отмена, реинвайт, редактирование имени/телефона на подтверждении).
+- `client.py` — сценарии клиента (запись, «Мои записи» кнопками + карточка, перенос с подтверждением (SB-01: выбор слота → «Подтвердить перенос»/«Назад» → reschedule_booking), отмена, реинвайт, редактирование имени/телефона на подтверждении).
 - `admin.py` — панель мастера (расписание: неделя с датами и отметкой «сегодня», карточка дня с кнопками «Часы»/«Перерыв»; блоки, отмены/переносы, статистика).
+- `backup.py` — резервные копии SQLite (Online Backup API, проверка integrity_check+таблиц, ротация 10 копий, backoff 15 мин) в `<каталог DB_PATH>/backups`; CLI `python -m backup create/list/verify/restore`; автокопии только для файловой БД. Порядок восстановления — `docs/BACKUP_RESTORE.md`.
 - `webapp.py` — Telegram Mini App: aiohttp-сервер (порт WEBAPP_PORT), страница APP_HTML (рендерится через render_page_html с подстановкой MASTER_*), JSON API с проверкой initData; invite API отдаёт готовые окна `windows` и `active_booking`, booking принимает ISO `start` либо `date`+`time`; master API `/api/day*` (только MASTER_ID): просмотр дня, отмена, ручная запись (source=manual), блокировки add/delete; запускается из bot.py, только если задан WEBAPP_PUBLIC_URL.
 - `widget.py` — виджет записи/reinvite (Bot API 10.4 Widgets, по умолчанию выключен: WIDGETS_ENABLED=false).
 - `day_widget.py` — виджет «расписание дня» (компактный payload v3, лимит 1000 символов, кап 9 строк).
@@ -17,6 +18,8 @@ Telegram-бот записи к мастеру маникюра (aiogram 3 + SQL
 - `local_demo/` — локальный демо-запуск Mini App без поллинга: своя `demo.db`, StubBot, ссылки с подписанным initData; `render_screens.py` — PNG-preview Telegram-экранов мастера. Не используется в проде.
 - `demo.py` — демо-режимы; `cleanup_demo_data` трогает только данные с меткой «(демо)».
 - `tests/` — pytest.
+- `scripts/check_hygiene.py` — проверка чистоты tracked-файлов (без баз, секретов, кэшей, zip); запускается в CI.
+- `.github/workflows/tests.yml` — CI: pytest ×4 часовых пояса + hygiene на Ubuntu, Python 3.11.
 
 ## Запуск и тесты
 - Установка: `pip install -r requirements.txt`, конфиг — скопировать `.env.example` в `.env`.
