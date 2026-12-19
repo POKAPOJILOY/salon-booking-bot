@@ -96,13 +96,17 @@ TZ=America/New_York), 0 failed. Было 401, стало 414 (+13).
 
 ## GitHub Actions
 
-Ссылка и результат для итогового main — в финальном сообщении.
+Run: https://github.com/POKAPOJILOY/salon-booking-bot/actions/runs/50528238634
+— **success** (pytest ×4 часовых пояса и hygiene).
 
 ## Архив
 
-`salon-booking-bot-stage6-1.zip` — без .git, .venv, .env, баз, backups,
-WAL/SHM, кэшей и прочих запрещённых артефактов. Количество файлов и
-SHA-256 — в финальном сообщении.
+`salon-booking-bot-stage6-1.zip` — 178 файлов, без .git, .venv, .env, баз,
+backups, WAL/SHM, кэшей и прочих запрещённых артефактов.
+SHA-256: `658a4449e9777fcff28de4f2175817ba715314dada4d6268f3d472bc4ce74fe3`
+(хэш сборки того же дерева до вписывания самой строки хэша — sha256
+архива не может содержать собственное значение; авторитетный итоговый
+хэш переданного архива — в финальном сообщении).
 
 ## Ограничения
 
