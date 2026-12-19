@@ -3,6 +3,7 @@
 import hashlib
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -28,6 +29,7 @@ UTC = timezone.utc
 
 
 def make_db(tmp_path):
+    tmp_path.mkdir(parents=True, exist_ok=True)
     db_path = tmp_path / "salon.db"
     db = SalonDB(str(db_path), master_id=1)
     service_id = db.add_service("Маникюр", 2000, 60)
@@ -421,4 +423,137 @@ def test_cli_restore_overwrite_interactive_confirm(tmp_path, monkeypatch, capsys
     monkeypatch.setattr("builtins.input", lambda prompt="": "yes")
     assert backup.main(["restore", str(copy_path), "--target", str(target), "--force"]) == 0
     verify_backup(target)
+    db.close()
+
+
+# --------------------------------------------- sidecar-файлы (Stage 6.1, fail-closed)
+
+
+def make_live_wal_db(directory):
+    """Живая WAL-база со «старыми» данными и существующим -wal файлом."""
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / "salon.db"
+    conn = sqlite3.connect(str(target))
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE services(id INTEGER PRIMARY KEY, name TEXT)")
+    conn.execute("INSERT INTO services(name) VALUES ('Старая')")
+    conn.commit()
+    assert (directory / "salon.db-wal").exists(), "WAL-файл должен существовать"
+    return conn, target
+
+
+def test_restore_refuses_stale_wal_scenario(tmp_path):
+    """Реальный stale-WAL: restore обязан отказаться, а не вернуть старые данные."""
+    db, db_path, service_id = make_db(tmp_path / "src")
+    add_booking(db, service_id, "Новая")
+    copy_path = create_backup(db_path)
+    live, target = make_live_wal_db(tmp_path / "target")
+    with pytest.raises(BackupError, match="sidecar"):
+        restore_backup(copy_path, target, overwrite=True)
+    # Целевая база нетронута: видны именно СТАРЫЕ данные, а не «успех» с подменой.
+    assert live.execute("SELECT name FROM services").fetchall() == [("Старая",)]
+    live.close()
+    db.close()
+
+
+def test_sidecars_untouched_after_refusal(tmp_path):
+    """После отказа target и все sidecar-файлы неизменны побайтово, tmp нет."""
+    db, db_path, _ = make_db(tmp_path / "src")
+    copy_path = create_backup(db_path)
+    target_dir = tmp_path / "target"
+    target_dir.mkdir()
+    target = target_dir / "salon.db"
+    sidecars = {}
+    for name, content in (
+        ("salon.db", b"main-db-bytes"),
+        ("salon.db-wal", b"wal-bytes"),
+        ("salon.db-shm", b"shm-bytes"),
+        ("salon.db-journal", b"journal-bytes"),
+    ):
+        path = target_dir / name
+        path.write_bytes(content)
+        sidecars[name] = content
+    with pytest.raises(BackupError, match="sidecar"):
+        restore_backup(copy_path, target, overwrite=True)
+    for name, content in sidecars.items():
+        assert (target_dir / name).read_bytes() == content, f"{name} изменился"
+    assert not (target_dir / "salon.db.tmp").exists()
+    db.close()
+
+
+@pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal"])
+def test_missing_target_with_stale_sidecar_refused(tmp_path, suffix):
+    """Target отсутствует, но рядом остался stale sidecar — отказ."""
+    db, db_path, _ = make_db(tmp_path / "src")
+    copy_path = create_backup(db_path)
+    target_dir = tmp_path / "target"
+    target_dir.mkdir()
+    target = target_dir / "salon.db"
+    sidecar = Path(str(target) + suffix)
+    sidecar.write_bytes(b"stale")
+    with pytest.raises(BackupError, match="sidecar"):
+        restore_backup(copy_path, target)
+    assert not target.exists()
+    assert sidecar.read_bytes() == b"stale"
+    db.close()
+
+
+def test_force_and_yes_do_not_bypass_sidecar_refusal(tmp_path, capsys):
+    """CLI --force --yes: код 1, понятная ошибка без traceback, файлы целы."""
+    db, db_path, _ = make_db(tmp_path / "src")
+    copy_path = create_backup(db_path)
+    target_dir = tmp_path / "target"
+    target_dir.mkdir()
+    target = target_dir / "salon.db"
+    target.write_bytes(b"old-main")
+    (target_dir / "salon.db-wal").write_bytes(b"old-wal")
+    code = backup.main(
+        ["restore", str(copy_path), "--target", str(target), "--force", "--yes"]
+    )
+    assert code == 1
+    captured = capsys.readouterr()
+    assert "Ошибка" in captured.err and "sidecar" in captured.err
+    assert "Traceback" not in captured.err + captured.out
+    assert target.read_bytes() == b"old-main"
+    assert (target_dir / "salon.db-wal").read_bytes() == b"old-wal"
+    assert not (target_dir / "salon.db.tmp").exists()
+    db.close()
+
+
+def test_restore_succeeds_after_sidecars_saved_and_removed(tmp_path):
+    """Sidecar-файлы сохранены и убраны из каталога target — restore успешен,
+    открываются именно данные копии."""
+    db, db_path, service_id = make_db(tmp_path / "src")
+    add_booking(db, service_id, "Новая")
+    copy_path = create_backup(db_path)
+    live, target = make_live_wal_db(tmp_path / "target")
+    live.close()  # приложение «остановлено»: WAL сcheckpointился в основной файл
+    # Остатки sidecar-файлов (например, после сбоя) — сохраняем и убираем.
+    wal = Path(str(target) + "-wal")
+    shm = Path(str(target) + "-shm")
+    wal.write_bytes(b"stale-wal")
+    shm.write_bytes(b"stale-shm")
+    saved = tmp_path / "saved"
+    saved.mkdir()
+    wal.replace(saved / wal.name)
+    shm.replace(saved / shm.name)
+    assert (saved / "salon.db-wal").read_bytes() == b"stale-wal", "sidecar сохранён, а не удалён"
+    restore_backup(copy_path, target, overwrite=True)
+    verify_backup(target)
+    rows = read_rows(target, "SELECT name FROM clients")
+    assert rows == [("Новая",)], "открываются данные копии, а не старые"
+    rows = read_rows(target, "SELECT name FROM sqlite_master WHERE name='services'")
+    assert len(rows) == 1
+    db.close()
+
+
+def test_restore_overwrite_without_sidecars_still_works(tmp_path):
+    """Обычная перезапись target без sidecar-файлов продолжает работать."""
+    db, db_path, service_id = make_db(tmp_path / "src")
+    add_booking(db, service_id)
+    copy_path = create_backup(db_path)
+    target = tmp_path / "existing.db"
+    target.write_bytes("старая база".encode())
+    restore_backup(copy_path, target, overwrite=True)
+    assert read_rows(target, "SELECT COUNT(*) FROM bookings") == [(1,)]
     db.close()

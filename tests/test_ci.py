@@ -1,13 +1,31 @@
 """Stage 6: CI-конфигурация и проверка чистоты tracked-файлов."""
 
+import subprocess
 from pathlib import Path
 
 import pytest
 
+import scripts.check_hygiene as hygiene
 from scripts.check_hygiene import classify_path, collect_problems, find_secret_reason
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "tests.yml"
+
+# Собирается конкатенацией, чтобы сам исходник теста не срабатывал.
+FAKE_TOKEN = "1234567890:" + "A" * 35
+FAKE_KEY = "-----BEGIN " + "PRIVATE KEY-----"
+
+
+def make_repo(tmp_path, files: dict[str, str]) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, capture_output=True, check=True)
+    for name, content in files.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=repo, capture_output=True, check=True)
+    return repo
 
 
 def test_workflow_exists_and_runs_four_pytest_passes():
@@ -66,14 +84,39 @@ def test_classify_allowed(path):
 
 def test_secret_detection_without_value_leak(tmp_path):
     secret = tmp_path / "config.txt"
-    secret.write_text("token = 1234567890:" + "A" * 35, encoding="utf-8")
+    secret.write_text(f"token = {FAKE_TOKEN}", encoding="utf-8")
     assert find_secret_reason(secret) == "похоже на токен Telegram-бота"
     key = tmp_path / "key.pem"
-    key.write_text("-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----")
+    key.write_text(f"{FAKE_KEY}\nfake\n-----END PRIVATE KEY-----", encoding="utf-8")
     assert find_secret_reason(key) == "похоже на приватный ключ"
     fake = tmp_path / "test_config.py"
     fake.write_text('BOT = "1:TEST"', encoding="utf-8")
     assert find_secret_reason(fake) is None, "тестовое значение не срабатывает"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "docs/leak.md",
+        "tests/test_leak.py",
+        "local_demo/notes.txt",
+        ".env.example",
+    ],
+)
+def test_token_detected_in_every_area(tmp_path, name):
+    """Широких исключений нет: секрет находится в любой tracked-директории."""
+    repo = make_repo(tmp_path, {name: f"пример: {FAKE_TOKEN}", "main.py": "ok = True"})
+    problems = dict(collect_problems(repo))
+    assert problems == {name: "похоже на токен Telegram-бота"}
+
+
+def test_hygiene_output_does_not_leak_value(tmp_path, capsys):
+    repo = make_repo(tmp_path, {"docs/leak.md": f"токен: {FAKE_TOKEN}"})
+    assert hygiene.main(repo) == 1
+    captured = capsys.readouterr()
+    assert "docs/leak.md" in captured.out
+    assert "похоже на токен Telegram-бота" in captured.out
+    assert FAKE_TOKEN not in captured.out + captured.err, "значение секрета не выводится"
 
 
 def test_current_repo_is_clean():

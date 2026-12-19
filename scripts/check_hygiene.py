@@ -26,9 +26,8 @@ SECRET_PATTERNS = {
     "похоже на токен Telegram-бота": re.compile(r"\b\d{8,12}:[0-9A-Za-z_-]{35}\b"),
     "похоже на приватный ключ": re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
 }
-# Тесты и пример конфигурации содержат заведомо фейковые значения.
-SECRET_SCAN_SKIP_PREFIXES = ("tests/", "local_demo/", "docs/")
-SECRET_SCAN_SKIP_NAMES = ALLOWED_ENV
+# Сканируются ВСЕ tracked-файлы в пределах SCAN_MAX_BYTES, включая docs/,
+# tests/, local_demo/ и .env.example: исключений каталогов нет.
 SCAN_MAX_BYTES = 1_000_000
 
 
@@ -74,20 +73,14 @@ def collect_problems(root: Path = ROOT) -> list[tuple[str, str]]:
         if reason:
             problems.append((path_posix, reason))
             continue
-        base = path_posix.rsplit("/", 1)[-1]
-        if (
-            path_posix.startswith(SECRET_SCAN_SKIP_PREFIXES)
-            or base in SECRET_SCAN_SKIP_NAMES
-        ):
-            continue
         reason = find_secret_reason(root / path_posix)
         if reason:
             problems.append((path_posix, reason))
     return problems
 
 
-def main() -> int:
-    problems = collect_problems()
+def main(root: Path = ROOT) -> int:
+    problems = collect_problems(root)
     for path, reason in problems:
         print(f"{path} — {reason}")
     if problems:

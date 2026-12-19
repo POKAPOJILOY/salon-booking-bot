@@ -163,17 +163,41 @@ def rotate_backups(backup_dir, keep: int = BACKUP_KEEP) -> list[Path]:
     return removed
 
 
+SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
+
+
+def target_sidecars(target) -> list[Path]:
+    """Живые sidecar-файлы SQLite рядом с target (WAL/SHM/journal)."""
+    return [
+        sidecar
+        for suffix in SIDECAR_SUFFIXES
+        if (sidecar := Path(str(target) + suffix)).exists()
+    ]
+
+
 def restore_backup(source, target, overwrite: bool = False) -> Path:
     """Восстановление из проверенной копии; исходник не изменяется.
 
     Сначала копирует во временный файл, проверяет его и только потом
     атомарно заменяет target — частично восстановленной базы не остаётся.
+    Fail-closed: если рядом с target есть sidecar-файлы (WAL/SHM/journal),
+    восстановление отклоняется — иначе SQLite применил бы старый WAL и
+    показал старые данные. Sidecar-файлы автоматически не удаляются: в них
+    могут быть последние данные, не попавшие в основной файл.
     """
     source = Path(source)
     target = Path(target)
     verify_backup(source)
     if target.exists() and not overwrite:
         raise BackupError("файл назначения уже существует (нужен явный флаг перезаписи)")
+    sidecars = target_sidecars(target)
+    if sidecars:
+        names = ", ".join(p.name for p in sidecars)
+        raise BackupError(
+            f"рядом с целевой базой есть sidecar-файлы ({names}): "
+            "сохраните их в отдельное место и уберите из каталога target "
+            "перед восстановлением"
+        )
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(target.name + ".tmp")
     try:
