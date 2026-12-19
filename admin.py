@@ -513,7 +513,11 @@ async def admin_reschedule(callback: CallbackQuery, state: FSMContext, db: Salon
         return
     buttons = [
         (texts.format_day_short(day), f"admin_reschedule_date:{day.isoformat()}")
-        for day in db.available_dates(booking["service_id"])
+        for day in db.available_dates(
+            booking["service_id"],
+            duration_min=booking["service_duration_min_snapshot"],
+            exclude_booking_id=booking["id"],
+        )
     ]
     if not buttons:
         await edit_callback_message(callback, texts.NO_FREE_DATES, inline_keyboard([
@@ -533,10 +537,19 @@ async def admin_reschedule_date(callback: CallbackQuery, state: FSMContext, db: 
     if not data.get("service_id") or not data.get("reschedule_id"):
         await stale_screen(callback)
         return
+    # Сетка по исторической длительности записи; запись перечитывается из БД.
+    old = db.get_booking(data["reschedule_id"])
+    if not old or old["status"] != "active":
+        await stale_screen(callback)
+        return
     day = date.fromisoformat(callback.data.split(":")[1])
     buttons = [
         (f"{texts.local_time(slot.isoformat()):%H:%M}", f"admin_reschedule_time:{slot.isoformat()}")
-        for slot in db.available_slots(data["service_id"], day)
+        for slot in db.available_slots(
+            data["service_id"], day,
+            duration_min=old["service_duration_min_snapshot"],
+            exclude_booking_id=old["id"],
+        )
     ]
     if not buttons:
         await edit_callback_message(callback, texts.NO_FREE_TIME, inline_keyboard([

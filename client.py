@@ -138,12 +138,30 @@ async def open_booking(message, state: FSMContext, db: SalonDB, edit: bool = Fal
 
 async def show_dates(message, state: FSMContext, db: SalonDB, new_message: bool = False) -> None:
     data = await state.get_data()
-    keyboard = dates_keyboard(db, data["service_id"])
+    duration_min, exclude_id = reschedule_grid(db, data)
+    keyboard = dates_keyboard(db, data["service_id"], duration_min, exclude_id)
     await state.set_state(BookingStates.day)
     if not keyboard.inline_keyboard:
         await answer_or_edit(message, texts.NO_DATES, services_keyboard(db), new_message)
         return
     await answer_or_edit(message, texts.CHOOSE_DATE, keyboard, new_message)
+
+
+def reschedule_grid(db: SalonDB, data: dict) -> tuple[int | None, int | None]:
+    """SB-11: сетка переноса — историческая длительность записи и исключение
+    самой переносимой записи. Запись перечитывается из БД: статус и владелец
+    не доверяются одной только FSM."""
+    booking_id = data.get("reschedule_id")
+    if not booking_id:
+        return None, None
+    booking = db.get_booking(booking_id)
+    if (
+        not booking
+        or booking["status"] != "active"
+        or booking["client_id"] != data.get("client_id")
+    ):
+        return None, None
+    return booking["service_duration_min_snapshot"], booking["id"]
 
 
 async def show_confirmation(message, state: FSMContext, db: SalonDB) -> None:
@@ -292,7 +310,8 @@ async def choose_date(callback: CallbackQuery, state: FSMContext, db: SalonDB) -
         return
     day = date.fromisoformat(callback.data.split(":")[1])
     await state.update_data(day=day.isoformat())
-    keyboard = times_keyboard(db, data["service_id"], day)
+    duration_min, exclude_id = reschedule_grid(db, data)
+    keyboard = times_keyboard(db, data["service_id"], day, duration_min, exclude_id)
     await state.set_state(BookingStates.time)
     if len(keyboard.inline_keyboard) == 1:
         await show_dates(callback.message, state, db)
@@ -515,7 +534,8 @@ async def reschedule_back(callback: CallbackQuery, state: FSMContext, db: SalonD
         await show_dates(callback.message, state, db)
         await callback.answer()
         return
-    keyboard = times_keyboard(db, data["service_id"], day)
+    duration_min, exclude_id = reschedule_grid(db, data)
+    keyboard = times_keyboard(db, data["service_id"], day, duration_min, exclude_id)
     if len(keyboard.inline_keyboard) == 1:  # только «← Другая дата»
         await show_dates(callback.message, state, db)
         await callback.answer(texts.NO_TIMES, show_alert=True)

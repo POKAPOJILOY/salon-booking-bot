@@ -511,7 +511,14 @@ class SalonDB:
                 return False
         return True
 
-    def available_slots(self, service_id: int, day: date, now: datetime | None = None) -> list[datetime]:
+    def available_slots(
+        self,
+        service_id: int,
+        day: date,
+        now: datetime | None = None,
+        duration_min: int | None = None,
+        exclude_booking_id: int | None = None,
+    ) -> list[datetime]:
         service = self.get_service(service_id)
         master = self.get_master()
         if not service or not service["is_active"]:
@@ -526,23 +533,39 @@ class SalonDB:
         work_start = datetime.combine(day, time.fromisoformat(schedule["work_start"]), LOCAL_TZ)
         work_end = datetime.combine(day, time.fromisoformat(schedule["work_end"]), LOCAL_TZ)
         step = timedelta(minutes=master["slot_step_min"])
-        duration = timedelta(minutes=service["duration_min"])
+        # SB-11: по умолчанию — актуальная длительность услуги; при переносе
+        # передают историческую длительность записи и id исключаемой записи.
+        duration_value = duration_min if duration_min is not None else service["duration_min"]
+        duration = timedelta(minutes=duration_value)
         result = []
         candidate = work_start
         while candidate + duration <= work_end:
-            if self._slot_available(self.conn, service["duration_min"], master, candidate, now):
+            if self._slot_available(
+                self.conn, duration_value, master, candidate, now,
+                exclude_booking_id=exclude_booking_id,
+            ):
                 result.append(candidate.astimezone(UTC))
             candidate += step
         return result
 
-    def available_dates(self, service_id: int, days: int = 21, now: datetime | None = None) -> list[date]:
+    def available_dates(
+        self,
+        service_id: int,
+        days: int = 21,
+        now: datetime | None = None,
+        duration_min: int | None = None,
+        exclude_booking_id: int | None = None,
+    ) -> list[date]:
         now = now or utc_now()
         first_day = now.astimezone(LOCAL_TZ).date()
         return [
             day
             for offset in range(days)
             if (day := first_day + timedelta(days=offset))
-            and self.available_slots(service_id, day, now)
+            and self.available_slots(
+                service_id, day, now,
+                duration_min=duration_min, exclude_booking_id=exclude_booking_id,
+            )
         ]
 
     def next_slots(

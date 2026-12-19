@@ -99,17 +99,32 @@ def services_keyboard(db: SalonDB) -> InlineKeyboardMarkup:
     ])
 
 
-def dates_keyboard(db: SalonDB, service_id: int) -> InlineKeyboardMarkup:
+def dates_keyboard(
+    db: SalonDB,
+    service_id: int,
+    duration_min: int | None = None,
+    exclude_booking_id: int | None = None,
+) -> InlineKeyboardMarkup:
     return inline_keyboard([
         (texts.format_day_short(day), f"date:{day.isoformat()}")
-        for day in db.available_dates(service_id)
+        for day in db.available_dates(
+            service_id, duration_min=duration_min, exclude_booking_id=exclude_booking_id
+        )
     ], columns=3)
 
 
-def times_keyboard(db: SalonDB, service_id: int, day: date) -> InlineKeyboardMarkup:
+def times_keyboard(
+    db: SalonDB,
+    service_id: int,
+    day: date,
+    duration_min: int | None = None,
+    exclude_booking_id: int | None = None,
+) -> InlineKeyboardMarkup:
     buttons = [
         (f"{local_time(slot.isoformat()):%H:%M}", f"time:{slot.isoformat()}")
-        for slot in db.available_slots(service_id, day)
+        for slot in db.available_slots(
+            service_id, day, duration_min=duration_min, exclude_booking_id=exclude_booking_id
+        )
     ]
     keyboard = inline_keyboard(buttons, columns=4)
     keyboard.inline_keyboard.append([InlineKeyboardButton(text="← Другая дата", callback_data="dates")])
