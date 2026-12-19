@@ -33,8 +33,9 @@ def db():
 def completed_visit(database, service_id, client_id, end, source="link"):
     cursor = database.conn.execute(
         """
-        INSERT INTO bookings(master_id, client_id, service_id, start_at, end_at, status, source, created_at)
-        VALUES (?, ?, ?, ?, ?, 'done', ?, ?)
+        INSERT INTO bookings(master_id, client_id, service_id, start_at, end_at, status, source, created_at,
+                             service_name_snapshot, service_price_snapshot, service_duration_min_snapshot)
+        VALUES (?, ?, ?, ?, ?, 'done', ?, ?, 'Маникюр', 2000, 60)
         """,
         (1, client_id, service_id, db_time(end - timedelta(hours=1)), db_time(end), source, db_time(end)),
     )

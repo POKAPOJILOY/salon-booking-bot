@@ -23,7 +23,9 @@ def local_at(hour: int, minute: int = 0, days_from_today: int = 0) -> datetime:
 
 def completed_visit(database, service_id, client_id, end):
     cursor = database.conn.execute(
-        "INSERT INTO bookings(master_id, client_id, service_id, start_at, end_at, status, source, created_at) VALUES (1, ?, ?, ?, ?, 'done', 'link', ?)",
+        "INSERT INTO bookings(master_id, client_id, service_id, start_at, end_at, status, source, created_at,"
+        " service_name_snapshot, service_price_snapshot, service_duration_min_snapshot)"
+        " VALUES (1, ?, ?, ?, ?, 'done', 'link', ?, 'Маникюр', 2000, 60)",
         (client_id, service_id, db_time(end - timedelta(hours=1)), db_time(end), db_time(end)),
     )
     return cursor.lastrowid

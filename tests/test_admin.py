@@ -56,8 +56,9 @@ def test_statistics_distinguishes_sources_cancellations_and_revenue(db):
     with database.transaction() as conn:
         conn.execute(
             """
-            INSERT INTO bookings(master_id, client_id, service_id, start_at, end_at, status, source, created_at)
-            VALUES (1, ?, ?, ?, ?, 'done', 'link', ?)
+            INSERT INTO bookings(master_id, client_id, service_id, start_at, end_at, status, source, created_at,
+                                 service_name_snapshot, service_price_snapshot, service_duration_min_snapshot)
+            VALUES (1, ?, ?, ?, ?, 'done', 'link', ?, 'Маникюр', 2000, 60)
             """,
             (
                 link_client,

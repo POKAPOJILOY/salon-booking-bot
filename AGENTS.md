@@ -5,7 +5,7 @@ Telegram-бот записи к мастеру маникюра (aiogram 3 + SQL
 ## Структура
 - `bot.py` — точка входа, запуск polling.
 - `config.py` — env: BOT_TOKEN, MASTER_ID, TZ, DB_PATH, DEMO; необязательные MASTER_DISPLAY_NAME, MASTER_TAGLINE, MASTER_PHOTO_URL (шапка Mini App).
-- `database.py` — SQLite: схема, записи, блоки, реинвайты (INVITE_AFTER_DAYS=21).
+- `database.py` — SQLite: схема, записи, блоки, реинвайты (INVITE_AFTER_DAYS=21). SB-11: снимки услуги на момент записи (`service_name/price/duration_min_snapshot` в bookings, аддитивная идемпотентная миграция, backfill legacy из services); booking-выборки алиасят service_name/price/duration_min на снимки (константа `BOOKING_SERVICE_SELECT`), перенос копирует снимки и считает end_at от исторической длительности.
 - `client.py` — сценарии клиента (запись, «Мои записи» кнопками + карточка, перенос с подтверждением (SB-01: выбор слота → «Подтвердить перенос»/«Назад» → reschedule_booking), отмена, реинвайт, редактирование имени/телефона на подтверждении).
 - `admin.py` — панель мастера (расписание: неделя с датами и отметкой «сегодня», карточка дня с кнопками «Часы»/«Перерыв»; блоки, отмены/переносы, статистика).
 - `backup.py` — резервные копии SQLite (Online Backup API, проверка integrity_check+таблиц, ротация 10 копий, backoff 15 мин) в `<каталог DB_PATH>/backups`; CLI `python -m backup create/list/verify/restore`; автокопии только для файловой БД. Порядок восстановления — `docs/BACKUP_RESTORE.md`.

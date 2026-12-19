@@ -91,10 +91,16 @@ def seed(db: SalonDB) -> tuple[int, int, int]:
     # Завершённые визиты 22 дня назад — по ним планировщик шлёт приглашения.
     def done_visit(client_id: int, service_id: int) -> int:
         end = now - timedelta(days=22)
+        service = db.get_service(service_id)
         cursor = db.conn.execute(
-            "INSERT INTO bookings(master_id, client_id, service_id, start_at, end_at, status, source, created_at)"
-            " VALUES (?, ?, ?, ?, ?, 'done', 'link', ?)",
-            (db.master_id, client_id, service_id, db_time(end - timedelta(hours=1)), db_time(end), db_time(end)),
+            "INSERT INTO bookings(master_id, client_id, service_id, start_at, end_at, status, source, created_at,"
+            " service_name_snapshot, service_price_snapshot, service_duration_min_snapshot)"
+            " VALUES (?, ?, ?, ?, ?, 'done', 'link', ?, ?, ?, ?)",
+            (
+                db.master_id, client_id, service_id,
+                db_time(end - timedelta(minutes=service["duration_min"])), db_time(end), db_time(end),
+                service["name"], service["price"], service["duration_min"],
+            ),
         )
         return cursor.lastrowid
 

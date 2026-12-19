@@ -359,7 +359,9 @@ def test_done_and_past_bookings_do_not_conflict(db):
     past = now - timedelta(days=3)
     weekday = local_time(db_time(past)).weekday()
     database.conn.execute(
-        "INSERT INTO bookings(master_id, client_id, service_id, start_at, end_at, status, source, created_at) VALUES (1, ?, ?, ?, ?, 'done', 'link', ?)",
+        "INSERT INTO bookings(master_id, client_id, service_id, start_at, end_at, status, source, created_at,"
+        " service_name_snapshot, service_price_snapshot, service_duration_min_snapshot)"
+        " VALUES (1, ?, ?, ?, ?, 'done', 'link', ?, 'Маникюр', 2000, 60)",
         (client_id, service_id, db_time(past), db_time(past + timedelta(hours=1)), db_time(past)),
     )
     assert database.schedule_conflicts(weekday, False, "10:00", "19:00") == []
@@ -588,7 +590,9 @@ async def test_reminder_resent_if_mark_failed_then_stops(db, monkeypatch):
     client_id = database.upsert_client(100, "Анна", "+79990000000")
     start = now + timedelta(hours=3)
     database.conn.execute(
-        "INSERT INTO bookings(master_id, client_id, service_id, start_at, end_at, status, source, created_at) VALUES (1, ?, ?, ?, ?, 'active', 'link', ?)",
+        "INSERT INTO bookings(master_id, client_id, service_id, start_at, end_at, status, source, created_at,"
+        " service_name_snapshot, service_price_snapshot, service_duration_min_snapshot)"
+        " VALUES (1, ?, ?, ?, ?, 'active', 'link', ?, 'Маникюр', 2000, 60)",
         (client_id, service_id, db_time(start), db_time(start + timedelta(hours=1)), db_time(now)),
     )
     bot = FakeBot()

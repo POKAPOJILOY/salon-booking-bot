@@ -10,7 +10,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
 
 import texts
-from database import SalonDB, SlotUnavailable
+from database import BOOKING_SERVICE_SELECT, SalonDB, SlotUnavailable
 from keyboards import (
     back_to_confirm_keyboard,
     booking_actions,
@@ -160,11 +160,10 @@ async def show_confirmation(message, state: FSMContext, db: SalonDB) -> None:
 async def show_reschedule_confirmation(message, state: FSMContext, db: SalonDB, booking) -> None:
     """SB-01: экран «было/станет» перед окончательным переносом записи."""
     data = await state.get_data()
-    service = db.get_service(booking["service_id"])
     await state.set_state(BookingStates.reschedule_confirm)
     text = (
         f"{texts.RESCHEDULE_CONFIRM}\n\n"
-        f"{texts.reschedule_confirm_card(booking, data['start_at'], service)}"
+        f"{texts.reschedule_confirm_card(booking, data['start_at'])}"
     )
     await answer_or_edit(message, text, reschedule_confirm_keyboard())
 
@@ -223,11 +222,10 @@ async def start_booking(callback: CallbackQuery, state: FSMContext, db: SalonDB)
 async def my_bookings(event, db: SalonDB) -> None:
     message = event.message if isinstance(event, CallbackQuery) else event
     rows = db.conn.execute(
-        """
-        SELECT b.*, s.name AS service_name, s.price, s.duration_min,
+        f"""
+        SELECT b.*, {BOOKING_SERVICE_SELECT},
                c.tg_id, c.name AS client_name, c.phone
         FROM bookings b
-        JOIN services s ON s.id = b.service_id
         JOIN clients c ON c.id = b.client_id
         WHERE b.master_id = ? AND c.tg_id = ? AND b.status = 'active'
         ORDER BY b.start_at

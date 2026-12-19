@@ -270,7 +270,8 @@ async def test_scheduler_continues_on_backup_error(tmp_path):
     start = utc_now() + timedelta(hours=23)
     db.conn.execute(
         "INSERT INTO bookings(master_id, client_id, service_id, start_at, end_at,"
-        " status, source, created_at) VALUES (?, ?, ?, ?, ?, 'active', 'link', ?)",
+        " status, source, created_at, service_name_snapshot, service_price_snapshot, service_duration_min_snapshot)"
+        " VALUES (?, ?, ?, ?, ?, 'active', 'link', ?, 'Маникюр', 2000, 60)",
         (1, client_id, service_id, db_time(start),
          db_time(start + timedelta(hours=1)), db_time(utc_now())),
     )

@@ -75,7 +75,9 @@ def test_overloaded_day_is_capped_and_summarized_without_oversize_payload():
         client_id = database.upsert_client(700 + index, f"Прошлая {index}", f"+799900007{index}")
         start = datetime.combine(day, time(8, index * 30), tzinfo=LOCAL_TZ)
         database.conn.execute(
-            "INSERT INTO bookings(master_id, client_id, service_id, start_at, end_at, status, source, created_at) VALUES (1, ?, ?, ?, ?, 'active', 'link', ?)",
+            "INSERT INTO bookings(master_id, client_id, service_id, start_at, end_at, status, source, created_at,"
+            " service_name_snapshot, service_price_snapshot, service_duration_min_snapshot)"
+            " VALUES (1, ?, ?, ?, ?, 'active', 'link', ?, 'Маникюр с покрытием гель-лак', 3500, 60)",
             (client_id, service_id, db_time(start), db_time(start + timedelta(minutes=30)), db_time(create_now)),
         )
     database.add_block(day, "14:30", "14:45", "Звонок")

@@ -102,14 +102,14 @@ RESCHEDULE_CONFIRM = "Подтвердите перенос записи:"
 RESCHEDULE_CONFIRM_BUTTON = "Подтвердить перенос"
 
 
-def reschedule_confirm_card(booking, new_start, service) -> str:
-    """SB-01: старый и новый слот перед окончательным переносом записи."""
+def reschedule_confirm_card(booking, new_start) -> str:
+    """SB-01/SB-11: старый и новый слот; услуга и длительность — снимок записи."""
     old_start = local_time(booking["start_at"])
     old_end = local_time(booking["end_at"])
     new_local = local_time(new_start)
-    new_end = new_local + timedelta(minutes=service["duration_min"])
+    new_end = new_local + timedelta(minutes=booking["duration_min"])
     return (
-        f"<b>{esc_short(service['name'], 60)}</b>\n"
+        f"<b>{esc_short(booking['service_name'], 60)}</b>\n"
         f"Было: {format_day_short(old_start.date())} · {old_start:%H:%M}–{old_end:%H:%M}\n"
         f"Станет: {format_day_short(new_local.date())} · {new_local:%H:%M}–{new_end:%H:%M}"
     )

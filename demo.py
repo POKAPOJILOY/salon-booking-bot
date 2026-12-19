@@ -35,8 +35,9 @@ def create_demo_data(db: SalonDB, master_id: int, now: datetime | None = None) -
     with db.transaction() as conn:
         cursor = conn.execute(
             """
-            INSERT INTO bookings(master_id, client_id, service_id, start_at, end_at, status, source, created_at)
-            VALUES (?, ?, ?, ?, ?, 'done', 'link', ?)
+            INSERT INTO bookings(master_id, client_id, service_id, start_at, end_at, status, source, created_at,
+                                 service_name_snapshot, service_price_snapshot, service_duration_min_snapshot)
+            VALUES (?, ?, ?, ?, ?, 'done', 'link', ?, ?, ?, ?)
             """,
             (
                 master_id,
@@ -45,6 +46,9 @@ def create_demo_data(db: SalonDB, master_id: int, now: datetime | None = None) -
                 db_time(now - timedelta(minutes=service["duration_min"])),
                 db_time(now),
                 db_time(now),
+                service["name"],
+                service["price"],
+                service["duration_min"],
             ),
         )
         completed_id = cursor.lastrowid

@@ -90,7 +90,9 @@ def completed_visit(database, service_id, tg_id=CLIENT):
     client_id = database.upsert_client(tg_id, "Анна", "+79990000000")
     now = utc_now()
     cursor = database.conn.execute(
-        "INSERT INTO bookings(master_id, client_id, service_id, start_at, end_at, status, source, created_at) VALUES (?, ?, ?, ?, ?, 'done', 'link', ?)",
+        "INSERT INTO bookings(master_id, client_id, service_id, start_at, end_at, status, source, created_at,"
+        " service_name_snapshot, service_price_snapshot, service_duration_min_snapshot)"
+        " VALUES (?, ?, ?, ?, ?, 'done', 'link', ?, 'Маникюр', 2000, 60)",
         (database.master_id, client_id, service_id, db_time(now - timedelta(days=22)), db_time(now - timedelta(days=21)), db_time(now)),
     )
     return cursor.lastrowid
@@ -379,8 +381,10 @@ def vip_completed_visit(database, tg_id=CLIENT, duration=720):
     client_id = database.upsert_client(tg_id, "Анна", "+79990000000")
     now = utc_now()
     cursor = database.conn.execute(
-        "INSERT INTO bookings(master_id, client_id, service_id, start_at, end_at, status, source, created_at) VALUES (?, ?, ?, ?, ?, 'done', 'link', ?)",
-        (database.master_id, client_id, vip_id, db_time(now - timedelta(days=22)), db_time(now - timedelta(days=21)), db_time(now)),
+        "INSERT INTO bookings(master_id, client_id, service_id, start_at, end_at, status, source, created_at,"
+        " service_name_snapshot, service_price_snapshot, service_duration_min_snapshot)"
+        " VALUES (?, ?, ?, ?, ?, 'done', 'link', ?, 'VIP-день', 9000, ?)",
+        (database.master_id, client_id, vip_id, db_time(now - timedelta(days=22)), db_time(now - timedelta(days=21)), db_time(now), duration),
     )
     return vip_id, cursor.lastrowid
 

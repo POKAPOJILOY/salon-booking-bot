@@ -54,6 +54,15 @@ def local_time(value: str) -> datetime:
     return from_db_time(value).astimezone(LOCAL_TZ)
 
 
+# Единые алиасы выборок записей (SB-11): в контексте booking привычные поля
+# — снимки услуги на момент записи, а не текущие значения прайса.
+BOOKING_SERVICE_SELECT = (
+    "b.service_name_snapshot AS service_name, "
+    "b.service_price_snapshot AS price, "
+    "b.service_duration_min_snapshot AS duration_min"
+)
+
+
 class SalonDB:
     def __init__(self, path: str | Path = DB_PATH, master_id: int = MASTER_ID):
         self.path = str(path)
@@ -118,7 +127,10 @@ class SalonDB:
                 created_at TEXT NOT NULL,
                 reminder24_sent INTEGER NOT NULL DEFAULT 0,
                 reminder1_sent INTEGER NOT NULL DEFAULT 0,
-                reinvite_sent INTEGER NOT NULL DEFAULT 0
+                reinvite_sent INTEGER NOT NULL DEFAULT 0,
+                service_name_snapshot TEXT NOT NULL DEFAULT '',
+                service_price_snapshot INTEGER NOT NULL DEFAULT 0,
+                service_duration_min_snapshot INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS idx_bookings_master_status_time
                 ON bookings(master_id, status, start_at, end_at);
@@ -138,6 +150,41 @@ class SalonDB:
             "INSERT OR IGNORE INTO masters(tg_id, created_at) VALUES (?, ?)",
             (self.master_id, db_time(utc_now())),
         )
+        self._migrate_booking_snapshots()
+
+    # Аддитивная миграция SB-11: снимки услуги на момент записи.
+    SNAPSHOT_COLUMNS = {
+        "service_name_snapshot": "TEXT NOT NULL DEFAULT ''",
+        "service_price_snapshot": "INTEGER NOT NULL DEFAULT 0",
+        "service_duration_min_snapshot": "INTEGER NOT NULL DEFAULT 0",
+    }
+
+    def _migrate_booking_snapshots(self) -> None:
+        """Транзакционная идемпотентная миграция: колонки добавляются при
+        отсутствии (по PRAGMA table_info), legacy-строки заполняются один раз
+        из связанной услуги — это лучшие доступные данные, прежние значения
+        до миграции восстановить невозможно. Цена 0 ₽ — валидное значение,
+        признаком незаполненности служит только пустое имя снимка."""
+        columns = {row[1] for row in self.conn.execute("PRAGMA table_info(bookings)")}
+        with self.transaction() as conn:
+            for name, ddl in self.SNAPSHOT_COLUMNS.items():
+                if name not in columns:
+                    conn.execute(f"ALTER TABLE bookings ADD COLUMN {name} {ddl}")
+            conn.execute(
+                """
+                UPDATE bookings SET
+                    service_name_snapshot = (
+                        SELECT name FROM services WHERE id = bookings.service_id
+                    ),
+                    service_price_snapshot = (
+                        SELECT price FROM services WHERE id = bookings.service_id
+                    ),
+                    service_duration_min_snapshot = (
+                        SELECT duration_min FROM services WHERE id = bookings.service_id
+                    )
+                WHERE service_name_snapshot = ''
+                """
+            )
 
     @contextmanager
     def transaction(self):
@@ -256,11 +303,10 @@ class SalonDB:
         расписании дня недели. Прошедшие, завершённые и отменённые не считаются."""
         now = now or utc_now()
         rows = self.conn.execute(
-            """
-            SELECT b.*, s.name AS service_name, s.price, s.duration_min,
+            f"""
+            SELECT b.*, {BOOKING_SERVICE_SELECT},
                    c.tg_id, c.name AS client_name, c.phone
             FROM bookings b
-            JOIN services s ON s.id = b.service_id
             JOIN clients c ON c.id = b.client_id
             WHERE b.master_id = ? AND b.status = 'active' AND b.start_at >= ?
             ORDER BY b.start_at
@@ -386,8 +432,8 @@ class SalonDB:
 
     def get_booking(self, booking_id: int) -> sqlite3.Row | None:
         return self.conn.execute(
-            """
-            SELECT b.*, s.name AS service_name, s.price, s.duration_min, s.is_active,
+            f"""
+            SELECT b.*, {BOOKING_SERVICE_SELECT}, s.is_active,
                    c.tg_id, c.name AS client_name, c.phone, c.reinvite_opt_out,
                    m.reinvite_days, m.demo_mode
             FROM bookings b
@@ -408,14 +454,14 @@ class SalonDB:
     def _slot_available(
         self,
         conn: sqlite3.Connection,
-        service: sqlite3.Row,
+        duration_min: int,
         master: sqlite3.Row,
         start: datetime,
         now: datetime,
         exclude_booking_id: int | None = None,
     ) -> bool:
         start_utc = to_utc(start)
-        end_utc = start_utc + timedelta(minutes=service["duration_min"])
+        end_utc = start_utc + timedelta(minutes=duration_min)
         if start_utc < to_utc(now) + timedelta(hours=master["min_notice_hours"]):
             return False
         start_local = start_utc.astimezone(LOCAL_TZ)
@@ -484,7 +530,7 @@ class SalonDB:
         result = []
         candidate = work_start
         while candidate + duration <= work_end:
-            if self._slot_available(self.conn, service, master, candidate, now):
+            if self._slot_available(self.conn, service["duration_min"], master, candidate, now):
                 result.append(candidate.astimezone(UTC))
             candidate += step
         return result
@@ -537,17 +583,20 @@ class SalonDB:
         if not client or not service:
             raise ValueError("Клиент или услуга не найдены")
         if not self._slot_available(
-            conn, service, self.get_master(), start_at, now or utc_now()
+            conn, service["duration_min"], self.get_master(), start_at, now or utc_now()
         ):
             raise SlotUnavailable("Это время уже недоступно")
         start_utc = to_utc(start_at)
         end_utc = start_utc + timedelta(minutes=service["duration_min"])
+        # Снимок услуги из той же транзакции, что проверка и INSERT (SB-11).
         cursor = conn.execute(
             """
             INSERT INTO bookings(
                 master_id, client_id, service_id, start_at, end_at, status,
-                source, reinvited_from_id, created_at
-            ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?)
+                source, reinvited_from_id, created_at,
+                service_name_snapshot, service_price_snapshot,
+                service_duration_min_snapshot
+            ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?)
             """,
             (
                 self.master_id,
@@ -558,6 +607,9 @@ class SalonDB:
                 source,
                 reinvited_from_id,
                 db_time(utc_now()),
+                service["name"],
+                service["price"],
+                service["duration_min"],
             ),
         )
         return cursor.lastrowid
@@ -632,6 +684,9 @@ class SalonDB:
         start_at: datetime,
         now: datetime | None = None,
     ) -> int:
+        """Перенос времени существующего визита (SB-11): снимки услуги и
+        историческая длительность копируются из старой записи без изменений —
+        позднее редактирование прайса на перенос не влияет."""
         with self.transaction() as conn:
             old = self.get_booking(booking_id)
             if not old or old["status"] != "active":
@@ -639,9 +694,10 @@ class SalonDB:
             service = self.get_service(old["service_id"])
             if not service or not service["is_active"]:
                 raise ValueError("Услуга больше недоступна")
+            duration = old["service_duration_min_snapshot"]
             if not self._slot_available(
                 conn,
-                service,
+                duration,
                 self.get_master(),
                 start_at,
                 now or utc_now(),
@@ -649,13 +705,15 @@ class SalonDB:
             ):
                 raise SlotUnavailable("Это время уже недоступно")
             start_utc = to_utc(start_at)
-            end_utc = start_utc + timedelta(minutes=service["duration_min"])
+            end_utc = start_utc + timedelta(minutes=duration)
             cursor = conn.execute(
                 """
                 INSERT INTO bookings(
                     master_id, client_id, service_id, start_at, end_at, status,
-                    source, reinvited_from_id, created_at
-                ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?)
+                    source, reinvited_from_id, created_at,
+                    service_name_snapshot, service_price_snapshot,
+                    service_duration_min_snapshot
+                ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     self.master_id,
@@ -666,6 +724,9 @@ class SalonDB:
                     old["source"],
                     old["reinvited_from_id"],
                     db_time(utc_now()),
+                    old["service_name_snapshot"],
+                    old["service_price_snapshot"],
+                    old["service_duration_min_snapshot"],
                 ),
             )
             new_id = cursor.lastrowid
@@ -683,10 +744,9 @@ class SalonDB:
             lower, upper = now, now + timedelta(hours=1)
         return self.conn.execute(
             f"""
-            SELECT b.*, s.name AS service_name, s.price, s.duration_min,
+            SELECT b.*, {BOOKING_SERVICE_SELECT},
                    c.tg_id, c.name AS client_name, c.phone, c.reinvite_opt_out
             FROM bookings b
-            JOIN services s ON s.id = b.service_id
             JOIN clients c ON c.id = b.client_id
             WHERE b.master_id = ? AND b.status = 'active' AND b.{kind} = 0
               AND c.tg_id IS NOT NULL AND b.start_at > ? AND b.start_at <= ?
@@ -712,8 +772,8 @@ class SalonDB:
     def reinvites_due(self, now: datetime) -> list[sqlite3.Row]:
         now = to_utc(now)
         rows = self.conn.execute(
-            """
-            SELECT b.*, s.name AS service_name, s.price, s.duration_min, s.is_active,
+            f"""
+            SELECT b.*, {BOOKING_SERVICE_SELECT}, s.is_active,
                    c.tg_id, c.name AS client_name, c.phone, c.reinvite_opt_out,
                    m.reinvite_days, m.demo_mode
             FROM bookings b
@@ -770,11 +830,10 @@ class SalonDB:
         start = datetime.combine(first_day, time.min, LOCAL_TZ)
         end = start + timedelta(days=days)
         return self.conn.execute(
-            """
-            SELECT b.*, s.name AS service_name, s.price, s.duration_min,
+            f"""
+            SELECT b.*, {BOOKING_SERVICE_SELECT},
                    c.tg_id, c.name AS client_name, c.phone, c.reinvite_opt_out
             FROM bookings b
-            JOIN services s ON s.id = b.service_id
             JOIN clients c ON c.id = b.client_id
             WHERE b.master_id = ? AND b.status = 'active'
               AND b.start_at >= ? AND b.start_at < ?
@@ -793,8 +852,9 @@ class SalonDB:
                 params.append(db_time(since))
             rows = self.conn.execute(
                 f"""
-                SELECT b.status, b.source, b.reminder24_sent, b.reminder1_sent, s.price
-                FROM bookings b JOIN services s ON s.id = b.service_id
+                SELECT b.status, b.source, b.reminder24_sent, b.reminder1_sent,
+                       b.service_price_snapshot AS price
+                FROM bookings b
                 WHERE b.master_id = ? {condition}
                 """,
                 params,

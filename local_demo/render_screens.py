@@ -268,10 +268,11 @@ def main() -> None:
     db.create_booking(client_id, 2, db.available_slots(2, day + timedelta(weeks=1))[0])
     client_rows = db.conn.execute(
         """
-        SELECT b.*, s.name AS service_name, s.price, s.duration_min,
+        SELECT b.*, b.service_name_snapshot AS service_name,
+               b.service_price_snapshot AS price,
+               b.service_duration_min_snapshot AS duration_min,
                c.tg_id, c.name AS client_name, c.phone
         FROM bookings b
-        JOIN services s ON s.id = b.service_id
         JOIN clients c ON c.id = b.client_id
         WHERE b.master_id = ? AND c.tg_id = ? AND b.status = 'active'
         ORDER BY b.start_at

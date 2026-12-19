@@ -4,7 +4,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 
 import config
 import texts
-from database import LOCAL_TZ, SalonDB, db_time, local_time, utc_now
+from database import BOOKING_SERVICE_SELECT, LOCAL_TZ, SalonDB, db_time, local_time, utc_now
 from keyboards import inline_keyboard
 
 
@@ -35,11 +35,10 @@ def bookings_for_day(db: SalonDB, day: date):
     start = datetime.combine(day, time.min, LOCAL_TZ)
     end = start + timedelta(days=1)
     return db.conn.execute(
-        """
-        SELECT b.*, s.name AS service_name, s.price, s.duration_min,
+        f"""
+        SELECT b.*, {BOOKING_SERVICE_SELECT},
                c.tg_id, c.name AS client_name, c.phone
         FROM bookings b
-        JOIN services s ON s.id = b.service_id
         JOIN clients c ON c.id = b.client_id
         WHERE b.master_id = ? AND b.status = 'active'
           AND b.start_at >= ? AND b.start_at < ?
