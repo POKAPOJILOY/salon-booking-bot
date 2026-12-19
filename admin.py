@@ -38,8 +38,7 @@ from views import (
     day_card,
     day_keyboard,
     free_slots_for_day,
-    week_schedule_keyboard,
-    week_schedule_text,
+    week_screen,
 )
 
 router = Router()
@@ -1163,19 +1162,26 @@ def _schedule_row(db: SalonDB, weekday: int) -> dict:
 
 def schedule_day_screen(db: SalonDB, weekday: int) -> tuple[str, InlineKeyboardMarkup]:
     row = _schedule_row(db, weekday)
+    today = datetime.now(LOCAL_TZ).date()
+    day = today - timedelta(days=today.weekday()) + timedelta(days=weekday)
     text = texts.schedule_day_title(
-        texts.WEEKDAY_NAMES[weekday], row["working"], row["start"], row["end"],
+        texts.WEEKDAY_NAMES[weekday], day, row["working"], row["start"], row["end"],
         row["break_start"], row["break_end"],
     )
     buttons = []
     if row["working"]:
         buttons.append((texts.SCHEDULE_EDIT_HOURS, f"sched_hours:{weekday}"))
         buttons.append((texts.SCHEDULE_EDIT_BREAK, f"sched_break:{weekday}"))
-        buttons.append((texts.SCHEDULE_MAKE_OFF, f"sched_off:{weekday}"))
+        keyboard = inline_keyboard(buttons, columns=2)
+        keyboard.inline_keyboard.append([InlineKeyboardButton(
+            text=texts.SCHEDULE_MAKE_OFF, callback_data=f"sched_off:{weekday}"
+        )])
     else:
-        buttons.append((texts.SCHEDULE_MAKE_WORK, f"sched_work:{weekday}"))
-    buttons.append((texts.BACK_TO_WEEK, "panel:schedule"))
-    return text, inline_keyboard(buttons)
+        keyboard = inline_keyboard([(texts.SCHEDULE_MAKE_WORK, f"sched_work:{weekday}")])
+    keyboard.inline_keyboard.append([InlineKeyboardButton(
+        text=texts.BACK_TO_WEEK, callback_data="panel:schedule"
+    )])
+    return text, keyboard
 
 
 async def save_schedule_or_conflicts(
@@ -1315,7 +1321,7 @@ async def show_pending_conflicts(event, db: SalonDB, state: FSMContext) -> bool:
 @menu_interruptible
 @router.message(F.text == texts.MASTER_SCHEDULE)
 async def schedule(event, db: SalonDB) -> None:
-    await present(event, week_schedule_text(db), week_schedule_keyboard(db))
+    await present(event, *week_screen(db))
     await acknowledge(event)
 
 
@@ -1424,7 +1430,7 @@ async def schedule_retry(callback: CallbackQuery, state: FSMContext, db: SalonDB
     if saved:
         await state.update_data(pending_schedule=None)
         await state.set_state(None)
-        await edit_callback_message(callback, week_schedule_text(db), week_schedule_keyboard(db))
+        await edit_callback_message(callback, *week_screen(db))
     await callback.answer()
 
 
@@ -1449,7 +1455,8 @@ async def schedule_hours(message: Message, state: FSMContext, db: SalonDB) -> No
     )
     if saved:
         await state.clear()
-        await message.answer(week_schedule_text(db), reply_markup=week_schedule_keyboard(db), parse_mode="HTML")
+        text, markup = week_screen(db)
+        await message.answer(text, reply_markup=markup, parse_mode="HTML")
 
 
 @menu_interruptible
@@ -1482,7 +1489,8 @@ async def schedule_break(message: Message, state: FSMContext, db: SalonDB) -> No
     )
     if saved:
         await state.clear()
-        await message.answer(week_schedule_text(db), reply_markup=week_schedule_keyboard(db), parse_mode="HTML")
+        text, markup = week_screen(db)
+        await message.answer(text, reply_markup=markup, parse_mode="HTML")
 
 
 # ---------------------------------------------------------------- настройки

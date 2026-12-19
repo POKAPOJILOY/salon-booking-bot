@@ -1,6 +1,6 @@
 from datetime import date, datetime, time, timedelta
 
-from aiogram.types import InlineKeyboardButton, WebAppInfo
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 
 import config
 import texts
@@ -237,29 +237,52 @@ def day_keyboard(db: SalonDB, day: date, page: int = 0, pages: int | None = None
     return keyboard
 
 
+def _week_monday(today: date | None = None) -> date:
+    """Понедельник текущей недели: одна дата для текста и клавиатуры."""
+    today = today or datetime.now(LOCAL_TZ).date()
+    return today - timedelta(days=today.weekday())
+
+
 def week_schedule_text(db: SalonDB, today: date | None = None) -> str:
-    return f"<b>{texts.WEEK_SCHEDULE_TITLE}</b>\n{texts.WEEK_SCHEDULE_HINT}"
+    monday = _week_monday(today)
+    sunday = monday + timedelta(days=6)
+    return (
+        f"<b>{texts.WEEK_SCHEDULE_TITLE} · {texts.week_range(monday, sunday)}</b>\n"
+        f"{texts.WEEK_SCHEDULE_REPEAT}"
+    )
 
 
 def _short_hours(value: str) -> str:
     return value[:-3] if value.endswith(":00") else value
 
 
-def week_schedule_keyboard(db: SalonDB | None = None):
+def week_schedule_keyboard(db: SalonDB | None = None, today: date | None = None):
+    today = today or datetime.now(LOCAL_TZ).date()
+    monday = _week_monday(today)
     schedules = (
         {row["weekday"]: row for row in db.get_schedules()}
         if db is not None else {}
     )
     buttons = []
     for weekday, name in enumerate(texts.WEEKDAYS):
+        day = monday + timedelta(days=weekday)
         row = schedules.get(weekday)
         if not row or not row["is_working"]:
-            label = f"{name} · {texts.SCHEDULE_DAY_OFF}"
+            hours = texts.SCHEDULE_DAY_OFF
         else:
-            label = f"{name} · {_short_hours(row['work_start'])}–{_short_hours(row['work_end'])}"
+            hours = f"{_short_hours(row['work_start'])}–{_short_hours(row['work_end'])}"
+        label = f"{name} {day.day:02d}.{day.month:02d} · {hours}"
+        if day == today:
+            label += f" · {texts.TODAY_MARK}"
         buttons.append((label, f"sched_day:{weekday}"))
-    keyboard = inline_keyboard(buttons, columns=2)
+    keyboard = inline_keyboard(buttons)  # по одному дню в ряд
     keyboard.inline_keyboard.append([
         InlineKeyboardButton(text=texts.BACK_TO_PANEL, callback_data="panel")
     ])
     return keyboard
+
+
+def week_screen(db: SalonDB) -> tuple[str, InlineKeyboardMarkup]:
+    """Текст и клавиатура недели от одной даты — без рассинхрона возле полуночи."""
+    today = datetime.now(LOCAL_TZ).date()
+    return week_schedule_text(db, today), week_schedule_keyboard(db, today)

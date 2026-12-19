@@ -294,6 +294,13 @@ def main() -> None:
     for index, hour in enumerate((12, 14, 15, 17)):
         db.add_block(blocks_day, f"{hour:02d}:00", f"{hour:02d}:30", "Р" * 400)
 
+    # Неделя с некруглыми часами (Stage 5.2).
+    db_nonround = SalonDB(":memory:", master_id=1)
+    for weekday in range(7):
+        db_nonround.set_schedule(
+            weekday, weekday != 6, "09:30", "18:45", "13:15", "13:45",
+        )
+
     screens = [
         ("01_panel", admin.panel_caption(db), panel_keyboard(), BANNER),
         ("02_day", day_card(db, day), day_keyboard(db, day), None),
@@ -353,6 +360,11 @@ def main() -> None:
          ]), None),
         ("33_client_empty", texts.CLIENT_NO_BOOKINGS,
          inline_keyboard([(texts.CLIENT_BOOK, "book")]), None),
+        # Stage 5.2: расписание — выходной, день без перерыва, некруглые часы.
+        ("34_day_off_card", *admin.schedule_day_screen(db, 6), None),
+        ("35_day_no_break", *admin.schedule_day_screen(db, 3), None),
+        ("36_week_nonround", week_schedule_text(db_nonround),
+         week_schedule_keyboard(db_nonround), None),
     ]
     # Компактный UI (Stage 4.2): ориентиры длины caption для demo-сценариев.
     caption_targets = {
@@ -387,6 +399,8 @@ def main() -> None:
         "27_no_dates", "28_no_time",
         "29_client_bookings", "30_client_card", "31_client_confirm",
         "32_client_cancel", "33_client_empty",
+        "06_week", "07_schedule_day", "34_day_off_card", "35_day_no_break",
+        "36_week_nonround",
     }
     mobile_images = []
     overflow = []

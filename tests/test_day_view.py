@@ -2,7 +2,8 @@ from datetime import datetime, time, timedelta
 
 import pytest
 
-from admin import day_card, day_keyboard, week_schedule_text
+from admin import day_card, day_keyboard
+from views import week_schedule_text
 from database import LOCAL_TZ, SalonDB
 
 

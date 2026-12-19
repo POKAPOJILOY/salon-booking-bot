@@ -192,21 +192,32 @@ SCHEDULE_INVALID_BREAK_PLACE = "Перерыв должен быть внутр�
 SCHEDULE_DAY_OFF = "Выходной"
 SCHEDULE_MAKE_OFF = "Сделать выходным"
 SCHEDULE_MAKE_WORK = "Сделать рабочим"
-SCHEDULE_EDIT_HOURS = "Изменить часы"
-SCHEDULE_EDIT_BREAK = "Изменить перерыв"
+SCHEDULE_EDIT_HOURS = "Часы"
+SCHEDULE_EDIT_BREAK = "Перерыв"
 SCHEDULE_NO_BREAK = "Без перерыва"
 SCHEDULE_RETRY = "Сохранить снова"
 SCHEDULE_CONFLICTS_RESOLVED = "Конфликты устранены. Теперь можно сохранить расписание."
 
 
-def schedule_day_title(day_name: str, working: bool, start: str, end: str,
+def week_range(start: date, end: date) -> str:
+    """Диапазон недели: «22–28 декабря», «28 декабря – 3 января»."""
+    if (start.year, start.month) == (end.year, end.month):
+        return f"{start.day}–{end.day} {MONTHS[start.month - 1]}"
+    return f"{start.day} {MONTHS[start.month - 1]} – {end.day} {MONTHS[end.month - 1]}"
+
+
+def schedule_day_title(day_name: str, day: date, working: bool, start: str, end: str,
                        break_start: str | None, break_end: str | None) -> str:
-    lines = [f"<b>{day_name.capitalize()}</b>"]
+    lines = [f"<b>{day_name}, {day.day} {MONTHS[day.month - 1]}</b>"]
     if working:
-        lines.append(f"{start}–{end}")
-        lines.append(f"Перерыв: {break_start}–{break_end}" if break_start and break_end else "Перерыва нет")
+        lines.append(f"Рабочий день · {start}–{end}")
+        if break_start and break_end:
+            lines.append(f"Перерыв: {break_start}–{break_end}")
+        else:
+            lines.append("Без перерыва")
     else:
-        lines.append("Выходной день")
+        lines.append("Выходной")
+    lines.append(WEEK_SCHEDULE_REPEAT)
     return "\n".join(lines)
 
 
@@ -297,6 +308,8 @@ def done_text(action: str) -> str:
 DAY_NONWORKING = "Выходной, свободных окон нет"
 WEEK_SCHEDULE_TITLE = "Расписание"
 WEEK_SCHEDULE_HINT = "Выберите день, чтобы изменить часы или перерыв."
+WEEK_SCHEDULE_REPEAT = "Настройки повторяются каждую неделю"
+TODAY_MARK = "сегодня"
 DAY_PICK = "Выбрать дату"
 NO_FREE_DATES = "Свободных дат нет. Запись не изменена."
 NO_FREE_TIME = "Свободного времени нет. Выберите другую дату."
