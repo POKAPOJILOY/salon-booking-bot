@@ -1,5 +1,4 @@
 from datetime import date, datetime, time, timedelta
-from html import escape as esc
 
 from aiogram.types import InlineKeyboardButton, WebAppInfo
 
