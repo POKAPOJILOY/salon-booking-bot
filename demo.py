@@ -62,7 +62,7 @@ async def _future_notifications(bot, db: SalonDB, master_id: int, booking_id: in
         await bot.send_message(master_id, texts.DEMO_BOOKING_NOTE)
         await asyncio.sleep(10)
         booking = db.get_booking(booking_id)
-        text = f"ДЕМО · {texts.REMINDER_24}\n\n{texts.booking_card(booking)}"
+        text = f"ДЕМО · {texts.reminder24_text(booking)}\n\n{texts.booking_card(booking)}"
         await bot.send_message(booking["tg_id"], text, reply_markup=booking_actions(booking_id))
         db.mark_reminder_sent(booking_id, "reminder24_sent")
         await bot.send_message(master_id, texts.DEMO_REMINDER_NOTE)

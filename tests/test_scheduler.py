@@ -47,7 +47,7 @@ async def test_reminders_are_caught_up_and_sent_exactly_once(db):
     database, service_id = db
     client_id = database.upsert_client(100, "Анна", "+79990000000")
     start = database.next_slots(service_id, limit=1)[0]
-    database.create_booking(client_id, service_id, start, now=start - timedelta(hours=3))
+    database.create_booking(client_id, service_id, start, now=start - timedelta(hours=25))
     bot = FakeBot()
     now = start - timedelta(hours=23)
     await process_pending(bot, database, 1, now=now)
@@ -204,7 +204,7 @@ async def test_reminder_chat_not_found_marked_without_retry(db):
     database, service_id = db
     client_id = database.upsert_client(100, "Анна", "+79990000000")
     start = database.next_slots(service_id, limit=1)[0]
-    booking_id = database.create_booking(client_id, service_id, start, now=start - timedelta(hours=3))
+    booking_id = database.create_booking(client_id, service_id, start, now=start - timedelta(hours=25))
     calls = []
 
     class DeadChatBot:

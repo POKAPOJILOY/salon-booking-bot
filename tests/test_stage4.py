@@ -593,7 +593,7 @@ async def test_reminder_resent_if_mark_failed_then_stops(db, monkeypatch):
         "INSERT INTO bookings(master_id, client_id, service_id, start_at, end_at, status, source, created_at,"
         " service_name_snapshot, service_price_snapshot, service_duration_min_snapshot)"
         " VALUES (1, ?, ?, ?, ?, 'active', 'link', ?, 'Маникюр', 2000, 60)",
-        (client_id, service_id, db_time(start), db_time(start + timedelta(hours=1)), db_time(now)),
+        (client_id, service_id, db_time(start), db_time(start + timedelta(hours=1)), db_time(now - timedelta(hours=21))),
     )
     bot = FakeBot()
     original_mark = database.mark_reminder_sent

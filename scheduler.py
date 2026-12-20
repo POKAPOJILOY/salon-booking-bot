@@ -42,8 +42,13 @@ async def process_pending(
         from day_widget import safe_refresh_open_day
 
         await safe_refresh_open_day(bot, db, master_id)
-    for kind, template in (("reminder24_sent", texts.REMINDER_24), ("reminder1_sent", texts.REMINDER_1)):
+    for kind in ("reminder24_sent", "reminder1_sent"):
         for booking in db.due_reminders(kind, now):
+            template = (
+                texts.reminder24_text(booking)
+                if kind == "reminder24_sent"
+                else texts.REMINDER_1
+            )
             try:
                 text = f"{template}\n\n{texts.booking_card(booking)}"
                 await bot.send_message(

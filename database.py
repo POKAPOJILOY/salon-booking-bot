@@ -611,6 +611,7 @@ class SalonDB:
             raise SlotUnavailable("Это время уже недоступно")
         start_utc = to_utc(start_at)
         end_utc = start_utc + timedelta(minutes=service["duration_min"])
+        created = now or utc_now()
         # Снимок услуги из той же транзакции, что проверка и INSERT (SB-11).
         cursor = conn.execute(
             """
@@ -629,7 +630,7 @@ class SalonDB:
                 db_time(end_utc),
                 source,
                 reinvited_from_id,
-                db_time(utc_now()),
+                db_time(created),
                 service["name"],
                 service["price"],
                 service["duration_min"],
@@ -735,8 +736,9 @@ class SalonDB:
                     master_id, client_id, service_id, start_at, end_at, status,
                     source, reinvited_from_id, created_at,
                     service_name_snapshot, service_price_snapshot,
-                    service_duration_min_snapshot
-                ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?)
+                    service_duration_min_snapshot,
+                    reminder24_sent, reminder1_sent
+                ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     self.master_id,
@@ -750,6 +752,9 @@ class SalonDB:
                     old["service_name_snapshot"],
                     old["service_price_snapshot"],
                     old["service_duration_min_snapshot"],
+                    # Уже отправленные напоминания не повторяются после переноса.
+                    old["reminder24_sent"],
+                    old["reminder1_sent"],
                 ),
             )
             new_id = cursor.lastrowid
@@ -763,8 +768,13 @@ class SalonDB:
         now = to_utc(now)
         if kind == "reminder24_sent":
             lower, upper = now + timedelta(hours=1), now + timedelta(hours=24)
+            # Отдельное напоминание за 24 часа не шлём для записи, созданной
+            # менее чем за сутки до визита: клиент уже получил подтверждение,
+            # а за час придёт напоминание за 1 час.
+            created_condition = "AND unixepoch(b.created_at) <= unixepoch(b.start_at) - 86400"
         else:
             lower, upper = now, now + timedelta(hours=1)
+            created_condition = ""
         return self.conn.execute(
             f"""
             SELECT b.*, {BOOKING_SERVICE_SELECT},
@@ -773,6 +783,7 @@ class SalonDB:
             JOIN clients c ON c.id = b.client_id
             WHERE b.master_id = ? AND b.status = 'active' AND b.{kind} = 0
               AND c.tg_id IS NOT NULL AND b.start_at > ? AND b.start_at <= ?
+              {created_condition}
             ORDER BY b.start_at
             """,
             (self.master_id, db_time(lower), db_time(upper)),
