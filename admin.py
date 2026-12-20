@@ -143,6 +143,9 @@ class ServiceStates(StatesGroup):
     name = State()
     price = State()
     duration = State()
+    edit_name = State()
+    edit_price = State()
+    edit_duration = State()
 
 
 class ScheduleStates(StatesGroup):
@@ -1040,6 +1043,9 @@ def service_card_screen(service) -> tuple[str, InlineKeyboardMarkup]:
         else ("Включить", f"service_toggle:{service['id']}:True")
     )
     keyboard = inline_keyboard([
+        ("✏️ Название", f"service_edit:name:{service['id']}"),
+        ("✏️ Цена", f"service_edit:price:{service['id']}"),
+        ("✏️ Длительность", f"service_edit:duration_min:{service['id']}"),
         toggle,
         ("Удалить", f"service_delete:{service['id']}"),
         (texts.BACK, "panel:services"),
@@ -1090,6 +1096,129 @@ async def service_delete(callback: CallbackQuery, db: SalonDB) -> None:
     text, markup = services_screen(db)
     await edit_callback_message(callback, text, markup)
     await callback.answer()
+
+
+# Редактирование услуги: отдельный короткий FSM для каждого поля.
+SERVICE_EDIT_FIELDS = {"name", "price", "duration_min"}
+SERVICE_EDIT_STATES = {
+    "name": ServiceStates.edit_name,
+    "price": ServiceStates.edit_price,
+    "duration_min": ServiceStates.edit_duration,
+}
+SERVICE_EDIT_PROMPTS = {
+    "name": texts.service_edit_name_prompt,
+    "price": texts.service_edit_price_prompt,
+    "duration_min": texts.service_edit_duration_prompt,
+}
+
+
+def _service_edit_cancel_keyboard(service_id: int) -> InlineKeyboardMarkup:
+    return inline_keyboard([(texts.CANCEL_ACTION, f"service_edit_cancel:{service_id}")])
+
+
+@router.callback_query(F.data.startswith("service_edit:"))
+async def service_edit_start(callback: CallbackQuery, state: FSMContext, db: SalonDB) -> None:
+    _, field, service_id = callback.data.split(":")
+    if field not in SERVICE_EDIT_FIELDS:
+        await callback.answer()
+        return
+    service = db.get_service(int(service_id))
+    if not service:
+        await stale_screen(callback)
+        return
+    await state.set_data({"service_id": service["id"], "service_edit_field": field})
+    await state.set_state(SERVICE_EDIT_STATES[field])
+    await edit_callback_message(
+        callback,
+        SERVICE_EDIT_PROMPTS[field](service),
+        _service_edit_cancel_keyboard(service["id"]),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("service_edit_cancel:"))
+async def service_edit_cancel(callback: CallbackQuery, state: FSMContext, db: SalonDB) -> None:
+    """Отмена редактирования: чистый FSM и возврат в карточку той же услуги."""
+    await state.clear()
+    service = db.get_service(int(callback.data.split(":")[1]))
+    if not service:
+        text, markup = services_screen(db)
+        await edit_callback_message(callback, text, markup)
+        await callback.answer()
+        return
+    text, markup = service_card_screen(service)
+    await edit_callback_message(callback, text, markup)
+    await callback.answer()
+
+
+def _parse_service_name(raw: str) -> str:
+    if not raw or len(raw) > SERVICE_NAME_MAX:
+        raise ValueError("недопустимое название")
+    return raw
+
+
+def _parse_service_price(raw: str) -> int:
+    price = int(raw)
+    if not PRICE_MIN <= price <= PRICE_MAX:
+        raise ValueError("недопустимая цена")
+    return price
+
+
+def _parse_service_duration(raw: str) -> int:
+    duration = int(raw)
+    if not DURATION_MIN <= duration <= DURATION_MAX:
+        raise ValueError("недопустимая длительность")
+    return duration
+
+
+async def _service_edit_save(
+    message: Message, state: FSMContext, db: SalonDB, field: str, parse
+) -> None:
+    """Общий шаг редактирования: валидация, сохранение одного поля,
+    возврат в обновлённую карточку. При ошибке состояние не очищается."""
+    data = await state.get_data()
+    if data.get("service_edit_field") != field or not data.get("service_id"):
+        # Неполное или чужое состояние: ничего не меняем.
+        await state.clear()
+        text, markup = services_screen(db)
+        await message.answer(text, reply_markup=markup)
+        return
+    service = db.get_service(data["service_id"])
+    if not service:
+        await state.clear()
+        text, markup = services_screen(db)
+        await message.answer(text, reply_markup=markup)
+        return
+    try:
+        value = parse((message.text or "").strip())
+    except ValueError:
+        await message.answer(
+            SERVICE_EDIT_PROMPTS[field](service),
+            reply_markup=_service_edit_cancel_keyboard(service["id"]),
+        )
+        return
+    db.update_service(service["id"], **{field: value})
+    await state.clear()
+    text, markup = service_card_screen(db.get_service(service["id"]))
+    await message.answer(text, reply_markup=markup)
+
+
+@menu_interruptible
+@router.message(ServiceStates.edit_name)
+async def service_edit_name(message: Message, state: FSMContext, db: SalonDB) -> None:
+    await _service_edit_save(message, state, db, "name", _parse_service_name)
+
+
+@menu_interruptible
+@router.message(ServiceStates.edit_price)
+async def service_edit_price(message: Message, state: FSMContext, db: SalonDB) -> None:
+    await _service_edit_save(message, state, db, "price", _parse_service_price)
+
+
+@menu_interruptible
+@router.message(ServiceStates.edit_duration)
+async def service_edit_duration(message: Message, state: FSMContext, db: SalonDB) -> None:
+    await _service_edit_save(message, state, db, "duration_min", _parse_service_duration)
 
 
 @router.callback_query(F.data == "service_add")

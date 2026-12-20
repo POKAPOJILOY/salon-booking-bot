@@ -196,6 +196,18 @@ ADMIN_INVALID_INTERVAL = "Используйте интервал ЧЧ:ММ-ЧЧ
 ADMIN_SERVICE_NAME = "Введите название услуги (до 100 символов)." + MENU_CANCEL_HINT
 ADMIN_SERVICE_PRICE = "Введите цену в рублях, целым числом от 0 до 1 000 000." + MENU_CANCEL_HINT
 ADMIN_SERVICE_DURATION = "Введите длительность в минутах, от 5 до 720." + MENU_CANCEL_HINT
+
+
+def service_edit_name_prompt(service) -> str:
+    return f"Текущее название: {esc(service['name'])}\n" + ADMIN_SERVICE_NAME
+
+
+def service_edit_price_prompt(service) -> str:
+    return f"Текущая цена: {money(service['price'])}\n" + ADMIN_SERVICE_PRICE
+
+
+def service_edit_duration_prompt(service) -> str:
+    return f"Текущая длительность: {service['duration_min']} минут\n" + ADMIN_SERVICE_DURATION
 ADMIN_MANUAL_CONFIRM = "Проверьте запись"
 ADMIN_MANUAL_CREATED = "Запись создана."
 MANUAL_TITLE = "Новая запись"

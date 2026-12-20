@@ -848,6 +848,36 @@ class SalonDB:
         # Мягкое удаление сохраняет название и цену в истории прошлых визитов.
         self.set_service_active(service_id, False)
 
+    SERVICE_EDITABLE_FIELDS = frozenset({"name", "price", "duration_min"})
+
+    def update_service(self, service_id: int, **fields) -> sqlite3.Row:
+        """Точечное обновление услуги: только белый список полей
+        name/price/duration_min. Существующие записи не меняются — их
+        значения хранятся в snapshot-колонках (SB-11)."""
+        unknown = set(fields) - self.SERVICE_EDITABLE_FIELDS
+        if unknown:
+            raise ValueError(f"Недопустимые поля услуги: {sorted(unknown)}")
+        if not fields:
+            raise ValueError("Нет полей для обновления")
+        with self.transaction() as conn:
+            service = conn.execute(
+                "SELECT * FROM services WHERE id = ? AND master_id = ?",
+                (service_id, self.master_id),
+            ).fetchone()
+            if not service:
+                raise ValueError("Услуга не найдена")
+            updated = dict(service)
+            updated.update(fields)
+            validate_service_params(
+                updated["name"], updated["price"], updated["duration_min"]
+            )
+            assignments = ", ".join(f"{name} = ?" for name in fields)
+            conn.execute(
+                f"UPDATE services SET {assignments} WHERE id = ? AND master_id = ?",
+                (*fields.values(), service_id, self.master_id),
+            )
+        return self.get_service(service_id)
+
     def upcoming_bookings(self, now: datetime, days: int = 2) -> list[sqlite3.Row]:
         first_day = now.astimezone(LOCAL_TZ).date()
         start = datetime.combine(first_day, time.min, LOCAL_TZ)
