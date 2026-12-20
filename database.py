@@ -759,7 +759,17 @@ class SalonDB:
             )
             new_id = cursor.lastrowid
             # Обе операции находятся в одной транзакции: при сбое старая запись не исчезнет.
-            conn.execute("UPDATE bookings SET status = 'cancelled' WHERE id = ?", (booking_id,))
+            # Reminder-флаги перемещаются на новую запись, а на старой обнуляются:
+            # повторной отправки нет (статус cancelled и так исключает её из
+            # due_reminders), а statistics() не считает одно сообщение дважды.
+            conn.execute(
+                """
+                UPDATE bookings
+                SET status = 'cancelled', reminder24_sent = 0, reminder1_sent = 0
+                WHERE id = ?
+                """,
+                (booking_id,),
+            )
             return new_id
 
     def due_reminders(self, kind: str, now: datetime) -> list[sqlite3.Row]:
