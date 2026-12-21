@@ -117,7 +117,10 @@ async def test_reschedule_without_dates_shows_navigation(db):
     database, service_id = db
     start = database.next_slots(service_id, limit=1)[0]
     booking_id = database.create_client_with_booking(None, "Анна", "+79990000000", service_id, start)
-    database.set_service_active(service_id, False)  # дат больше нет
+    # Дат больше нет: все дни нерабочие. (Отключённая услуга с Stage 9.2 переносу
+    # не мешает — снимки сохранены; сценарий проверен в tests/test_stage9_2.py.)
+    for weekday in range(7):
+        database.set_schedule(weekday, False, "09:00", "20:00", None, None)
     state = SimpleNamespace(update_data=AsyncMock(), get_data=AsyncMock(return_value={}))
     query = callback(f"admin_reschedule:{booking_id}")
     await admin.admin_reschedule(query, state, database)

@@ -56,6 +56,14 @@ async def process_pending(
                 )
             except TelegramForbiddenError:
                 db.set_reinvite_opt_out_by_tg(booking["tg_id"])
+                # Постоянная недоставляемость: opt_out ставится на приглашения,
+                # а напоминание помечаем обработанным, чтобы не ретраить каждый цикл.
+                logging.warning(
+                    "Напоминание (%s) для записи %s недоставлено: бот заблокирован клиентом",
+                    kind,
+                    booking["id"],
+                )
+                db.mark_reminder_sent(booking["id"], kind)
             except Exception as exc:
                 if _is_chat_not_found(exc):
                     logging.warning(

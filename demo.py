@@ -157,7 +157,22 @@ def cleanup_demo_data(db: SalonDB) -> None:
             conn.execute(f"DELETE FROM bookings WHERE master_id = ? AND client_id IN ({placeholders})", (db.master_id, *ids))
             conn.execute(f"DELETE FROM clients WHERE master_id = ? AND id IN ({placeholders})", (db.master_id, *ids))
         conn.execute("DELETE FROM blocks WHERE master_id = ? AND reason LIKE 'ДЕМО%'", (db.master_id,))
-        conn.execute("DELETE FROM services WHERE master_id = ? AND name LIKE '%(демо)%'", (db.master_id,))
+        # Демо-услугу удаляем, только если на неё не осталось ссылок из bookings:
+        # иначе реальные записи потеряли бы услугу. В таком случае услуга
+        # сохраняется и мягко отключается, снимки SB-11 не меняются.
+        demo_services = conn.execute(
+            "SELECT id FROM services WHERE master_id = ? AND name LIKE '%(демо)%'",
+            (db.master_id,),
+        ).fetchall()
+        for row in demo_services:
+            used = conn.execute(
+                "SELECT 1 FROM bookings WHERE master_id = ? AND service_id = ? LIMIT 1",
+                (db.master_id, row["id"]),
+            ).fetchone()
+            if used:
+                conn.execute("UPDATE services SET is_active = 0 WHERE id = ?", (row["id"],))
+            else:
+                conn.execute("DELETE FROM services WHERE id = ?", (row["id"],))
     db.update_master(demo_mode=0)
     from day_widget import _day_widgets
 

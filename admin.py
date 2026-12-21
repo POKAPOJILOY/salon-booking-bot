@@ -520,6 +520,7 @@ async def admin_reschedule(callback: CallbackQuery, state: FSMContext, db: Salon
             booking["service_id"],
             duration_min=booking["service_duration_min_snapshot"],
             exclude_booking_id=booking["id"],
+            allow_inactive_service=True,
         )
     ]
     if not buttons:
@@ -552,6 +553,7 @@ async def admin_reschedule_date(callback: CallbackQuery, state: FSMContext, db: 
             data["service_id"], day,
             duration_min=old["service_duration_min_snapshot"],
             exclude_booking_id=old["id"],
+            allow_inactive_service=True,
         )
     ]
     if not buttons:
@@ -1794,7 +1796,11 @@ async def demo_busy(callback: CallbackQuery, db: SalonDB, bot, master_id: int) -
 
 @router.callback_query(F.data == "demo_client")
 async def demo_client(callback: CallbackQuery, db: SalonDB, bot, master_id: int) -> None:
-    run_client_demo(bot, db, master_id)
+    try:
+        run_client_demo(bot, db, master_id)
+    except SlotUnavailable as exc:
+        await callback.answer(str(exc), show_alert=True)
+        return
     await edit_callback_message(callback, texts.done_text("клиентский сценарий запущен"), next_step_keyboard("settings"))
     await callback.answer()
 

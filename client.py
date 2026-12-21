@@ -139,7 +139,10 @@ async def open_booking(message, state: FSMContext, db: SalonDB, edit: bool = Fal
 async def show_dates(message, state: FSMContext, db: SalonDB, new_message: bool = False) -> None:
     data = await state.get_data()
     duration_min, exclude_id = reschedule_grid(db, data)
-    keyboard = dates_keyboard(db, data["service_id"], duration_min, exclude_id)
+    keyboard = dates_keyboard(
+        db, data["service_id"], duration_min, exclude_id,
+        allow_inactive_service=exclude_id is not None,
+    )
     await state.set_state(BookingStates.day)
     if not keyboard.inline_keyboard:
         await answer_or_edit(message, texts.NO_DATES, services_keyboard(db), new_message)
@@ -311,7 +314,10 @@ async def choose_date(callback: CallbackQuery, state: FSMContext, db: SalonDB) -
     day = date.fromisoformat(callback.data.split(":")[1])
     await state.update_data(day=day.isoformat())
     duration_min, exclude_id = reschedule_grid(db, data)
-    keyboard = times_keyboard(db, data["service_id"], day, duration_min, exclude_id)
+    keyboard = times_keyboard(
+        db, data["service_id"], day, duration_min, exclude_id,
+        allow_inactive_service=exclude_id is not None,
+    )
     await state.set_state(BookingStates.time)
     if len(keyboard.inline_keyboard) == 1:
         await show_dates(callback.message, state, db)
@@ -535,7 +541,10 @@ async def reschedule_back(callback: CallbackQuery, state: FSMContext, db: SalonD
         await callback.answer()
         return
     duration_min, exclude_id = reschedule_grid(db, data)
-    keyboard = times_keyboard(db, data["service_id"], day, duration_min, exclude_id)
+    keyboard = times_keyboard(
+        db, data["service_id"], day, duration_min, exclude_id,
+        allow_inactive_service=exclude_id is not None,
+    )
     if len(keyboard.inline_keyboard) == 1:  # только «← Другая дата»
         await show_dates(callback.message, state, db)
         await callback.answer(texts.NO_TIMES, show_alert=True)

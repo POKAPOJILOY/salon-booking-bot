@@ -527,9 +527,15 @@ function renderMaster(){
  app.appendChild(items);
  if(M.sheet)app.appendChild(sheetCard());
  app.appendChild(el('p','note',d.revenue));
- const zone=el('div','cta-zone');
- zone.appendChild(ghostBtn('Заблокировать время',()=>openSheet(null)));
- app.appendChild(zone);
+ // При открытой форме глобальную кнопку скрываем: иначе sticky-зона перекрывает
+ // карточку формы и появляются две конкурирующие primary-кнопки. Запас снизу
+ // (с учётом safe-area) позволяет прокрутить последний элемент выше sticky-зоны.
+ app.style.paddingBottom=M.sheet?'0':'calc(88px + env(safe-area-inset-bottom,0px))';
+ if(!M.sheet){
+  const zone=el('div','cta-zone');
+  zone.appendChild(ghostBtn('Заблокировать время',()=>openSheet(null)));
+  app.appendChild(zone);
+ }
 }
 function bookingDetail(item){
  const card=el('div','card');
@@ -638,11 +644,14 @@ function buildBookForm(card,sh){
 }
 function buildBlockForm(card,sh){
  card.appendChild(el('label','','Начало'));
- const start=el('input');start.type='time';start.value=sh.start;card.appendChild(start);
+ const start=el('input');start.type='time';start.value=sh.start;
+ start.oninput=()=>{sh.start=start.value};card.appendChild(start);
  card.appendChild(el('label','','Конец'));
- const end=el('input');end.type='time';end.value=sh.end;card.appendChild(end);
+ const end=el('input');end.type='time';end.value=sh.end;
+ end.oninput=()=>{sh.end=end.value};card.appendChild(end);
  card.appendChild(el('label','','Причина (необязательно)'));
- const reason=el('input');reason.value=sh.reason||'';card.appendChild(reason);
+ const reason=el('input');reason.value=sh.reason||'';
+ reason.oninput=()=>{sh.reason=reason.value};card.appendChild(reason);
  card.appendChild(el('p','err',sh.err||''));
  const cta=el('button','btn btn-primary','Заблокировать');
  cta.style.marginTop='10px';
@@ -666,6 +675,7 @@ async function submitMasterBooking(name,phone){
 }
 async function submitBlock(start,end,reason){
  const sh=M.sheet;if(!sh||M.busy)return;
+ sh.start=start;sh.end=end;sh.reason=reason;
  if(!start||!end){sh.err='Укажите начало и конец.';renderMaster();return}
  M.busy=true;
  try{
@@ -705,7 +715,11 @@ def validate_init_data(init_data: str, bot_token: str, max_age: int = MAX_INIT_D
         auth_date = int(pairs.get("auth_date", "0"))
     except ValueError:
         return None
-    if time.time() - auth_date > max_age:
+    now = time.time()
+    if now - auth_date > max_age:
+        return None
+    # auth_date из будущего (сверх небольшого clock skew) отклоняем.
+    if auth_date > now + 60:
         return None
     try:
         return json.loads(pairs.get("user", "{}"))

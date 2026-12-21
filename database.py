@@ -340,25 +340,27 @@ class SalonDB:
             raise ValueError("Конец блокировки должен быть позже начала")
         block_start = datetime.combine(day, start, LOCAL_TZ)
         block_end = datetime.combine(day, end, LOCAL_TZ)
-        conflict = self.conn.execute(
-            """
-            SELECT b.start_at, b.end_at, c.name AS client_name
-            FROM bookings b JOIN clients c ON c.id = b.client_id
-            WHERE b.master_id = ? AND b.status = 'active'
-              AND b.start_at < ? AND b.end_at > ?
-            ORDER BY b.start_at LIMIT 1
-            """,
-            (self.master_id, db_time(block_end), db_time(block_start)),
-        ).fetchone()
-        if conflict:
-            local_start = local_time(conflict["start_at"])
-            local_end = local_time(conflict["end_at"])
-            raise ValueError(
-                "На это время есть запись: "
-                f"{conflict['client_name']}, {local_start:%d.%m %H:%M}–{local_end:%H:%M}. "
-                "Сначала перенесите или отмените её."
-            )
+        # Проверка конфликта и INSERT — в одной транзакции (BEGIN IMMEDIATE):
+        # параллельная запись не может проскочить между SELECT и INSERT.
         with self.transaction() as conn:
+            conflict = conn.execute(
+                """
+                SELECT b.start_at, b.end_at, c.name AS client_name
+                FROM bookings b JOIN clients c ON c.id = b.client_id
+                WHERE b.master_id = ? AND b.status = 'active'
+                  AND b.start_at < ? AND b.end_at > ?
+                ORDER BY b.start_at LIMIT 1
+                """,
+                (self.master_id, db_time(block_end), db_time(block_start)),
+            ).fetchone()
+            if conflict:
+                local_start = local_time(conflict["start_at"])
+                local_end = local_time(conflict["end_at"])
+                raise ValueError(
+                    "На это время есть запись: "
+                    f"{conflict['client_name']}, {local_start:%d.%m %H:%M}–{local_end:%H:%M}. "
+                    "Сначала перенесите или отмените её."
+                )
             cursor = conn.execute(
                 "INSERT INTO blocks(master_id, date, start_time, end_time, reason) VALUES (?, ?, ?, ?, ?)",
                 (self.master_id, day.isoformat(), start_time, end_time, reason or None),
@@ -518,10 +520,14 @@ class SalonDB:
         now: datetime | None = None,
         duration_min: int | None = None,
         exclude_booking_id: int | None = None,
+        allow_inactive_service: bool = False,
     ) -> list[datetime]:
         service = self.get_service(service_id)
         master = self.get_master()
-        if not service or not service["is_active"]:
+        # allow_inactive_service — только внутренний сценарий переноса записи,
+        # чья услуга мягко отключена (снимки SB-11 уже сохранены); из публичного
+        # API не пробрасывается, сетка новой записи не меняется.
+        if not service or (not service["is_active"] and not allow_inactive_service):
             return []
         schedule = self.conn.execute(
             "SELECT * FROM schedules WHERE master_id = ? AND weekday = ?",
@@ -555,6 +561,7 @@ class SalonDB:
         now: datetime | None = None,
         duration_min: int | None = None,
         exclude_booking_id: int | None = None,
+        allow_inactive_service: bool = False,
     ) -> list[date]:
         now = now or utc_now()
         first_day = now.astimezone(LOCAL_TZ).date()
@@ -565,6 +572,7 @@ class SalonDB:
             and self.available_slots(
                 service_id, day, now,
                 duration_min=duration_min, exclude_booking_id=exclude_booking_id,
+                allow_inactive_service=allow_inactive_service,
             )
         ]
 
@@ -715,8 +723,11 @@ class SalonDB:
             old = self.get_booking(booking_id)
             if not old or old["status"] != "active":
                 raise ValueError("Активная запись не найдена")
+            # Перенос — изменение времени существующего визита: мягко отключённая
+            # услуга допустима (снимки сохранены), отклоняется только физически
+            # удалённая. Новая запись на отключённую услугу по-прежнему невозможна.
             service = self.get_service(old["service_id"])
-            if not service or not service["is_active"]:
+            if not service:
                 raise ValueError("Услуга больше недоступна")
             duration = old["service_duration_min_snapshot"]
             if not self._slot_available(
