@@ -13,7 +13,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     CallbackQuery, CopyTextButton, FSInputFile, InlineKeyboardButton,
-    InlineKeyboardMarkup, Message,
+    InlineKeyboardMarkup, Message, WebAppInfo,
 )
 
 import config
@@ -310,6 +310,13 @@ async def admin_start(message: Message, state: FSMContext, db: SalonDB) -> None:
     db.update_master(username=message.from_user.username)
     # Reply-клавиатуру Telegram обновляет только новое сообщение с ней.
     await message.answer(texts.PANEL_REPLY_HINT, reply_markup=master_reply_menu())
+    need_services, need_schedule = onboarding_needs(db)
+    if need_services or need_schedule:
+        # Мастер ещё не настроен: вместо панели — онбординг «Услуги → Расписание → Готово».
+        step = "services" if need_services else "schedule"
+        text, markup = onboarding_screen(db, step)
+        await message.answer(text, reply_markup=markup, parse_mode="HTML")
+        return
     await send_panel(message, db)
 
 
@@ -324,6 +331,77 @@ async def admin_panel_button(message: Message, state: FSMContext, db: SalonDB) -
 async def panel_back(callback: CallbackQuery, state: FSMContext, db: SalonDB) -> None:
     await state.clear()
     await edit_callback_message(callback, panel_caption(db), panel_keyboard())
+    await callback.answer()
+
+
+# ---------------------------------------------------------------- онбординг (Stage 9.3)
+# Шаги вычисляются из данных (услуги, расписание) — без флагов в БД: повторный
+# /start и возврат из редакторов просто пересчитывают актуальный шаг.
+
+def onboarding_needs(db: SalonDB) -> tuple[bool, bool]:
+    """(нет активных услуг, нет рабочего расписания)."""
+    has_services = bool(db.list_services())
+    has_schedule = any(row["is_working"] for row in db.get_schedules())
+    return not has_services, not has_schedule
+
+
+def onboarding_screen(db: SalonDB, step: str) -> tuple[str, InlineKeyboardMarkup]:
+    if step == "services":
+        services = db.list_services(include_inactive=True)
+        buttons = [(texts.ONBOARDING_ADD_SERVICE, "service_add")]
+        if services:
+            buttons.append((texts.ONBOARDING_OPEN_SERVICES, "admin_services"))
+        buttons.append((texts.ONBOARDING_NEXT_SCHEDULE, "onboarding:schedule"))
+        buttons.append((texts.BACK_TO_PANEL, "panel"))
+        return texts.onboarding_services(services), inline_keyboard(buttons)
+    working = [row["weekday"] for row in db.get_schedules() if row["is_working"]]
+    buttons = [
+        (texts.ONBOARDING_SETUP_SCHEDULE, "admin_schedule"),
+        (texts.ONBOARDING_BACK_SERVICES, "onboarding:services"),
+        (texts.ONBOARDING_NEXT, "onboarding"),
+        (texts.BACK_TO_PANEL, "panel"),
+    ]
+    return texts.onboarding_schedule(working), inline_keyboard(buttons)
+
+
+def onboarding_done_screen(db: SalonDB) -> tuple[str, InlineKeyboardMarkup]:
+    services_count = len(db.list_services())
+    working = [row["weekday"] for row in db.get_schedules() if row["is_working"]]
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[])
+    if config.WEBAPP_PUBLIC_URL:
+        keyboard.inline_keyboard.append([InlineKeyboardButton(
+            text=texts.ONBOARDING_OPEN_WEBAPP,
+            web_app=WebAppInfo(url=f"{config.WEBAPP_PUBLIC_URL}/app"),
+        )])
+    keyboard.inline_keyboard.append([
+        InlineKeyboardButton(text=texts.BACK_TO_PANEL, callback_data="panel")
+    ])
+    return texts.onboarding_done(services_count, working), keyboard
+
+
+@router.callback_query(F.data == "onboarding")
+async def onboarding_auto(callback: CallbackQuery, state: FSMContext, db: SalonDB) -> None:
+    """Автопереход: первый незаполненный шаг, либо «Готово» при полной настройке."""
+    await state.clear()
+    need_services, need_schedule = onboarding_needs(db)
+    if need_services or need_schedule:
+        step = "services" if need_services else "schedule"
+        text, markup = onboarding_screen(db, step)
+    else:
+        text, markup = onboarding_done_screen(db)
+    await edit_callback_message(callback, text, markup)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("onboarding:"))
+async def onboarding_step(callback: CallbackQuery, state: FSMContext, db: SalonDB) -> None:
+    await state.clear()
+    step = callback.data.split(":")[1]
+    if step not in {"services", "schedule"}:
+        await callback.answer()
+        return
+    text, markup = onboarding_screen(db, step)
+    await edit_callback_message(callback, text, markup)
     await callback.answer()
 
 

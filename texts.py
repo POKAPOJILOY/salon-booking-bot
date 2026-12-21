@@ -422,6 +422,63 @@ ASK_NAME += MENU_CANCEL_HINT
 ASK_PHONE += MENU_CANCEL_HINT
 
 
+# ------------------------------------------------- онбординг мастера (Stage 9.3)
+# Шаги вычисляются из текущих данных (услуги, расписание) — без флагов в БД.
+
+ONBOARDING_ADD_SERVICE = "➕ Добавить услугу"
+ONBOARDING_OPEN_SERVICES = "Мои услуги"
+ONBOARDING_SETUP_SCHEDULE = "🗓 Настроить расписание"
+ONBOARDING_NEXT_SCHEDULE = "Далее: расписание →"
+ONBOARDING_NEXT = "Далее →"
+ONBOARDING_BACK_SERVICES = "← Услуги"
+ONBOARDING_OPEN_WEBAPP = "📱 Открыть Mini App"
+
+
+def onboarding_services(services) -> str:
+    lines = [
+        "<b>Настройка · шаг 1 из 3 — услуги</b>",
+        "Клиенты записываются на услуги: у каждой есть название, цена и длительность.",
+        "",
+    ]
+    if services:
+        lines.append("Ваши услуги:")
+        for service in services:
+            mark = "" if service["is_active"] else " (отключена)"
+            lines.append(
+                f"• {esc(service['name'])} — {money(service['price'])}, "
+                f"{service['duration_min']} мин{mark}"
+            )
+        lines += ["", "Добавьте ещё или включите нужные — и переходите дальше."]
+    else:
+        lines.append("Услуг пока нет — добавьте первую.")
+    return "\n".join(lines)
+
+
+def onboarding_schedule(working_weekdays) -> str:
+    lines = [
+        "<b>Настройка · шаг 2 из 3 — расписание</b>",
+        "Укажите рабочие дни и часы: клиенты увидят только свободное время.",
+        "",
+    ]
+    if working_weekdays:
+        days = ", ".join(WEEKDAYS[day] for day in working_weekdays)
+        lines.append(f"Сейчас рабочие дни: {days}. Можно изменить или перейти дальше.")
+    else:
+        lines.append("Рабочее время пока не задано — настройте хотя бы один день.")
+    return "\n".join(lines)
+
+
+def onboarding_done(services_count: int, working_weekdays) -> str:
+    days = ", ".join(WEEKDAYS[day] for day in working_weekdays)
+    return "\n".join([
+        "<b>Настройка завершена ✓</b>",
+        f"Услуги: {services_count} · рабочие дни: {days}",
+        "",
+        "Проверьте клиентский путь: откройте Mini App, создайте тестовую запись, "
+        "а затем отмените её в панели (Записи → запись → Отменить).",
+    ])
+
+
 DEMO_MENU = "<b>Демо</b>\nКаждый сценарий показывает конкретную выгоду для мастера."
 DEMO_FULL = "Полный прогон"
 DEMO_BUSY = "Перегруженный день"

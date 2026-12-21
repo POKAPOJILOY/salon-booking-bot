@@ -6,7 +6,7 @@ import logging
 import time
 from datetime import date, datetime
 from datetime import time as day_time
-from datetime import timedelta
+from datetime import timedelta, timezone
 from urllib.parse import parse_qsl
 
 from aiohttp import web
@@ -431,8 +431,41 @@ function bookingCard(parent,b){
  row('Услуга',b.service_name);
  row('Дата',b.day_label);
  row('Время',b.time);
+ if(b.duration_min!==undefined)row('Длительность',b.duration_min+' мин');
  if(b.price!==undefined)row('Стоимость',money(b.price));
  parent.appendChild(card);
+}
+/* Экранирование текста iCalendar (RFC 5545). Слэш/CR/LF — через коды символов,
+   чтобы не экранировать их дважды в Python-строке APP_HTML. */
+function icsEscape(s){var bs=String.fromCharCode(92);return String(s)
+ .replaceAll(bs,bs+bs)
+ .replaceAll(';',bs+';')
+ .replaceAll(',',bs+',')
+ .replaceAll(String.fromCharCode(10),bs+'n')
+ .replaceAll(String.fromCharCode(13),'')}
+/* Одиночное событие из данных свежесозданной записи (ics-поля посчитал сервер).
+   Адреса в проекте нет — LOCATION не добавляем. */
+function downloadIcs(){
+ const b=S.booking;
+ if(!b||!b.ics)return;
+ const lines=[
+  'BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//salon-booking-bot//booking//RU','BEGIN:VEVENT',
+  'UID:'+b.ics.uid,
+  'DTSTAMP:'+b.ics.dtstamp,
+  'DTSTART:'+b.ics.dtstart,
+  'DTEND:'+b.ics.dtend,
+  'SUMMARY:'+icsEscape(b.service_name),
+  'DESCRIPTION:'+icsEscape('Запись: '+b.service_name+', '+b.duration_min+' мин, '+money(b.price)),
+  'END:VEVENT','END:VCALENDAR'
+ ];
+ const crlf=String.fromCharCode(13,10);
+ const blob=new Blob(['﻿'+lines.join(crlf)+crlf],{type:'text/calendar;charset=utf-8'});
+ const url=URL.createObjectURL(blob);
+ const a=document.createElement('a');
+ a.href=url;
+ a.download='zapis-'+b.ics.dtstart.slice(0,8)+'.ics';
+ document.body.appendChild(a);a.click();a.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function renderSuccess(){
  app.innerHTML='';app.appendChild(masthead());
@@ -443,8 +476,11 @@ function renderSuccess(){
  app.appendChild(box);
  bookingCard(app,S.booking);
  app.appendChild(el('p','note','Детали и кнопки переноса — в сообщении от бота.'));
+ const cal=ghostBtn('📅 Добавить в календарь',downloadIcs);
  if(window.Telegram&&window.Telegram.WebApp&&window.Telegram.WebApp.close){
-  ctaZone(primaryBtn('Готово',()=>window.Telegram.WebApp.close()));
+  ctaZone(primaryBtn('Готово',()=>window.Telegram.WebApp.close()),cal);
+ }else{
+  ctaZone(cal);
  }
 }
 function renderAlready(){
@@ -838,6 +874,7 @@ async def invite_info(request: web.Request) -> web.Response:
             "day_label": texts.format_day(local.date()),
             "time": f"{local:%H:%M}",
             "price": current["price"],
+            "duration_min": current["duration_min"],
         }
     return web.json_response({
         "service_id": old["service_id"],
@@ -928,10 +965,26 @@ async def booking_create(request: web.Request) -> web.Response:
             "id": booking_id,
             "service_name": booking["service_name"],
             "price": booking["price"],
+            "duration_min": booking["duration_min"],
             "day_label": texts.format_day(local.date()),
             "time": f"{local:%H:%M}",
+            "ics": booking_ics(booking),
         },
     })
+
+
+def booking_ics(booking) -> dict:
+    """Полей для одиночного .ics на экране «Вы записаны!»: время в UTC из записи,
+    название/длительность — исторические снимки (SB-11). Сборка файла — на клиенте,
+    нового endpoint нет: чужие данные получить невозможно в принципе."""
+    start_utc = datetime.fromisoformat(booking["start_at"]).astimezone(timezone.utc)
+    end_utc = datetime.fromisoformat(booking["end_at"]).astimezone(timezone.utc)
+    return {
+        "uid": f"booking-{booking['id']}@salon-booking-bot",
+        "dtstamp": datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
+        "dtstart": start_utc.strftime("%Y%m%dT%H%M%SZ"),
+        "dtend": end_utc.strftime("%Y%m%dT%H%M%SZ"),
+    }
 
 
 def master_day_payload(db: SalonDB, day: date, now: datetime | None = None) -> dict:
