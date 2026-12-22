@@ -35,6 +35,10 @@ BACKUP_KEEP = 10
 BACKUP_RETRY_AFTER = timedelta(minutes=15)
 
 MAIN_TABLES = ("masters", "services", "schedules", "clients", "bookings", "blocks", "booking_reschedules")
+# Обязательный состав любой копии, включая legacy до Stage 9.4 (Stage 9.4.1):
+# booking_reschedules — таблица новой версии: отсутствие в старой копии не
+# ошибка, при наличии она проверяется чтением, как и основные.
+BASE_TABLES = ("masters", "services", "schedules", "clients", "bookings", "blocks")
 
 _NAME_RE = re.compile(r"^salon-(\d{8}T\d{6}Z)(?:-\d+)?\.db$")
 
@@ -106,10 +110,11 @@ def verify_backup(path) -> None:
             row[0]
             for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
-        missing = [table for table in MAIN_TABLES if table not in tables]
+        missing = [table for table in BASE_TABLES if table not in tables]
         if missing:
             raise BackupError("нет основных таблиц: " + ", ".join(sorted(missing)))
-        for table in MAIN_TABLES:
+        present = [table for table in MAIN_TABLES if table in tables]
+        for table in present:
             conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
     finally:
         conn.close()

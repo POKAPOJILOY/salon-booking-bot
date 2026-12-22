@@ -141,7 +141,9 @@ async def test_forbidden_one_client_does_not_stop_others(db):
     dead_id = database.create_booking(dead_client, service_id, start, now=start - timedelta(hours=25))
     ok_id = database.create_booking(ok_client, service_id, later, now=start - timedelta(hours=25))
     bot = ForbiddenBot(fail_for=100)
-    await process_pending(bot, database, 1, now=start - timedelta(hours=23))
+    # Тик от later: обе записи гарантированно в окне REMINDER_24, даже если
+    # «через час» после start рабочий день уже закончился (флак по времени суток).
+    await process_pending(bot, database, 1, now=later - timedelta(hours=23))
     assert database.get_booking(dead_id)["reminder24_sent"] == 1
     assert database.get_booking(ok_id)["reminder24_sent"] == 1
     assert 200 in bot.calls, "второй клиент получил напоминание"
