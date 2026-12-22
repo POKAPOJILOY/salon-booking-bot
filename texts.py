@@ -1,6 +1,7 @@
 from datetime import date, datetime, timedelta
 from html import escape as esc
 
+import config
 from database import LOCAL_TZ, local_time
 
 WEEKDAYS = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
@@ -36,6 +37,18 @@ def esc_short(value: str | None, limit: int) -> str:
 
 
 WELCOME = "Здравствуйте! Здесь можно выбрать удобное время для маникюра."
+CLIENT_PRIVACY_HINT = "Политика конфиденциальности — /privacy. Удалить свои данные — /delete_data."
+PRIVACY_TITLE = "Политика конфиденциальности"
+DELETE_DATA_QUESTION = (
+    "Удалить ваши данные из бота?\n\n"
+    "Будут удалены имя, телефон, история записей и активные записи. "
+    "Действие необратимо."
+)
+DELETE_DATA_YES = "Да, удалить мои данные"
+DELETE_DATA_NO = "Отмена"
+DELETE_DATA_DONE = "Ваши данные удалены. Спасибо, что пользовались ботом!"
+DELETE_DATA_CANCELLED = "Удаление отменено — данные на месте."
+DELETE_DATA_EMPTY = "Сохранённых данных о вас не найдено."
 CHOOSE_SERVICE = "Выберите услугу:"
 CHOOSE_DATE = "Выберите дату:"
 CHOOSE_TIME = "Выберите свободное время:"
@@ -88,15 +101,31 @@ def format_slot(value: str | datetime) -> str:
     return f"{format_day(local.date())} в {local:%H:%M}"
 
 
+def client_contact_lines_html() -> list[str]:
+    """Контакты мастера для HTML-карточек клиента (значения экранируются)."""
+    lines = []
+    if config.MASTER_ADDRESS:
+        lines.append(f"Адрес: {esc(config.MASTER_ADDRESS)}")
+    if config.MASTER_CONTACT:
+        lines.append(f"Связь: {esc(config.MASTER_CONTACT)}")
+    if config.MASTER_MAP_URL:
+        lines.append(
+            f'<a href="{esc(config.MASTER_MAP_URL, quote=True)}">Открыть карту</a>'
+        )
+    return lines
+
+
 def client_card(booking) -> str:
     """Компактная карточка записи для клиента (HTML, динамика экранирована)."""
     start = local_time(booking["start_at"])
     end = local_time(booking["end_at"])
-    return (
-        f"<b>{esc_short(booking['service_name'], 60)}</b>\n"
-        f"{format_day_short(start.date())} · {start:%H:%M}–{end:%H:%M}\n"
-        f"{money(booking['price'])}"
-    )
+    lines = [
+        f"<b>{esc_short(booking['service_name'], 60)}</b>",
+        f"{format_day_short(start.date())} · {start:%H:%M}–{end:%H:%M}",
+        f"{money(booking['price'])}",
+    ]
+    lines.extend(client_contact_lines_html())
+    return "\n".join(lines)
 
 
 def confirm_card(data, service) -> str:
@@ -129,14 +158,30 @@ def reschedule_confirm_card(booking, new_start) -> str:
     )
 
 
+def master_contact_lines() -> list[str]:
+    """Необязательные контактные строки мастера для клиентских сообщений."""
+    lines = []
+    if config.MASTER_ADDRESS:
+        lines.append(f"Адрес: {config.MASTER_ADDRESS}")
+    if config.MASTER_MAP_URL:
+        lines.append(f"Карта: {config.MASTER_MAP_URL}")
+    if config.MASTER_CONTACT:
+        lines.append(f"Связь с мастером: {config.MASTER_CONTACT}")
+    return lines
+
+
 def booking_card(booking) -> str:
-    return (
-        f"Услуга: {booking['service_name']}\n"
-        f"Цена: {money(booking['price'])}\n"
-        f"Когда: {format_slot(booking['start_at'])}\n"
-        f"Имя: {booking['client_name']}\n"
-        f"Телефон: {booking['phone']}"
-    )
+    start = local_time(booking["start_at"])
+    end = local_time(booking["end_at"])
+    lines = [
+        f"Услуга: {booking['service_name']}",
+        f"Цена: {money(booking['price'])}",
+        f"Когда: {format_day(start.date())} в {start:%H:%M}–{end:%H:%M}",
+        f"Имя: {booking['client_name']}",
+        f"Телефон: {booking['phone']}",
+    ]
+    lines.extend(master_contact_lines())
+    return "\n".join(lines)
 
 
 def confirmation(booking) -> str:
@@ -432,6 +477,7 @@ ONBOARDING_NEXT_SCHEDULE = "Далее: расписание →"
 ONBOARDING_NEXT = "Далее →"
 ONBOARDING_BACK_SERVICES = "← Услуги"
 ONBOARDING_OPEN_WEBAPP = "📱 Открыть Mini App"
+ONBOARDING_COPY_LINK = "🔗 Скопировать мою ссылку"
 
 
 def onboarding_services(services) -> str:
@@ -474,8 +520,8 @@ def onboarding_done(services_count: int, working_weekdays) -> str:
         "<b>Настройка завершена ✓</b>",
         f"Услуги: {services_count} · рабочие дни: {days}",
         "",
-        "Проверьте клиентский путь: откройте Mini App, создайте тестовую запись, "
-        "а затем отмените её в панели (Записи → запись → Отменить).",
+        "Скопируйте свою ссылку кнопкой ниже и отправьте клиентам — запись откроется в Mini App.",
+        "Проверить путь можно тестовой записью: создайте её и отмените в панели (Записи → запись → Отменить).",
     ])
 
 

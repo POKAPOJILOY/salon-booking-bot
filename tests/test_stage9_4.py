@@ -125,7 +125,10 @@ def test_cancel_after_reschedule_counts_once(db):
 
 def test_done_after_reschedule_revenue_once(db):
     database, service_id = db
-    start = snap(utc_now() + timedelta(hours=3))
+    # Дневной слот через два дня: тест не зависит от времени суток запуска
+    # (около полуночи «через 3 часа» пересекало бы границу дня).
+    day = (utc_now() + timedelta(days=2)).astimezone(LOCAL_TZ).date()
+    start = datetime.combine(day, time_type(12, 0), tzinfo=LOCAL_TZ)
     booking_id = make_booking(database, service_id, start)
     new_id = database.reschedule_booking(booking_id, start + timedelta(hours=1))
     database.conn.execute("UPDATE bookings SET status = 'done' WHERE id = ?", (new_id,))

@@ -798,6 +798,105 @@ class SalonDB:
             )
             return new_id
 
+    def reschedule_root_and_count(self, booking_id: int) -> tuple[int, int]:
+        """(id первоначальной записи, число переносов) — для стабильного UID
+        и растущего SEQUENCE календарного события при переносах (Stage 10)."""
+        root, count, seen = booking_id, 0, {booking_id}
+        while True:
+            row = self.conn.execute(
+                """
+                SELECT old_booking_id FROM booking_reschedules
+                WHERE new_booking_id = ?
+                ORDER BY rescheduled_at DESC LIMIT 1
+                """,
+                (root,),
+            ).fetchone()
+            if not row or row["old_booking_id"] in seen:
+                return root, count
+            root = row["old_booking_id"]
+            count += 1
+            seen.add(root)
+
+    @staticmethod
+    def _phone_digits(value: str | None) -> str:
+        return "".join(ch for ch in (value or "") if ch.isdigit())
+
+    def _client_profile_ids_for_tg(self, conn, tg_id: int) -> list[int]:
+        """Профили клиента этого мастера: его tg_id и ручные профили (tg_id IS NULL)
+        с тем же нормализованным телефоном — иначе имя/телефон/история из ручной
+        записи остались бы после /delete_data."""
+        rows = conn.execute(
+            "SELECT id, phone FROM clients WHERE master_id = ? AND tg_id = ?",
+            (self.master_id, tg_id),
+        ).fetchall()
+        if not rows:
+            return []
+        ids = {row["id"] for row in rows}
+        phones = {self._phone_digits(row["phone"]) for row in rows} - {""}
+        if phones:
+            manual_rows = conn.execute(
+                "SELECT id, phone FROM clients WHERE master_id = ? AND tg_id IS NULL",
+                (self.master_id,),
+            ).fetchall()
+            for row in manual_rows:
+                if self._phone_digits(row["phone"]) in phones:
+                    ids.add(row["id"])
+        return sorted(ids)
+
+    def active_bookings_for_deletion(self, tg_id: int) -> list[sqlite3.Row]:
+        """Активные записи, которые будут удалены вместе с данными клиента:
+        нужны обработчику, чтобы уведомить мастера и обновить виджет дня."""
+        with self.lock:
+            ids = self._client_profile_ids_for_tg(self.conn, tg_id)
+            if not ids:
+                return []
+            placeholders = ",".join("?" for _ in ids)
+            return self.conn.execute(
+                f"""
+                SELECT b.*, {BOOKING_SERVICE_SELECT},
+                       c.tg_id, c.name AS client_name, c.phone, c.reinvite_opt_out
+                FROM bookings b JOIN clients c ON c.id = b.client_id
+                WHERE b.master_id = ? AND b.status = 'active'
+                  AND b.client_id IN ({placeholders})
+                ORDER BY b.start_at
+                """,
+                (self.master_id, *ids),
+            ).fetchall()
+
+    def delete_client_data(self, tg_id: int) -> int:
+        """Удаляет данные клиента этого мастера по tg_id (и связанные ручные
+        профили с тем же телефоном): связи переносов, записи и профили.
+        Возвращает число удалённых профилей (0 — данных нет)."""
+        with self.transaction() as conn:
+            ids = self._client_profile_ids_for_tg(conn, tg_id)
+            if not ids:
+                return 0
+            placeholders = ",".join("?" for _ in ids)
+            booking_rows = conn.execute(
+                f"SELECT id FROM bookings WHERE master_id = ? AND client_id IN ({placeholders})",
+                (self.master_id, *ids),
+            ).fetchall()
+            booking_ids = [row["id"] for row in booking_rows]
+            if booking_ids:
+                b_ph = ",".join("?" for _ in booking_ids)
+                conn.execute(
+                    f"DELETE FROM booking_reschedules WHERE old_booking_id IN ({b_ph}) OR new_booking_id IN ({b_ph})",
+                    (*booking_ids, *booking_ids),
+                )
+                conn.execute(
+                    f"UPDATE bookings SET reinvited_from_id = NULL WHERE master_id = ? AND reinvited_from_id IN ({b_ph})",
+                    (self.master_id, *booking_ids),
+                )
+                conn.execute(
+                    f"DELETE FROM bookings WHERE master_id = ? AND id IN ({b_ph})",
+                    (self.master_id, *booking_ids),
+                )
+            conn.execute(
+                f"DELETE FROM clients WHERE master_id = ? AND id IN ({placeholders})",
+                (self.master_id, *ids),
+            )
+            return len(ids)
+
     def due_reminders(self, kind: str, now: datetime) -> list[sqlite3.Row]:
         if kind not in {"reminder24_sent", "reminder1_sent"}:
             raise ValueError("Неизвестный тип напоминания")

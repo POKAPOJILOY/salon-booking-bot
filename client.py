@@ -1,14 +1,16 @@
+import logging
 import re
 from datetime import date, datetime
 from functools import wraps
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.filters import CommandStart
+from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
 
+import config
 import texts
 from database import BOOKING_SERVICE_SELECT, SalonDB, SlotUnavailable
 from keyboards import (
@@ -215,12 +217,77 @@ async def client_start(message: Message, state: FSMContext, db: SalonDB, master_
         return
     await state.clear()
     await message.answer(
-        f"{texts.WELCOME}\n\n{texts.CLIENT_MENU_HINT}",
+        f"{texts.WELCOME}\n\n{texts.CLIENT_MENU_HINT}\n{texts.CLIENT_PRIVACY_HINT}",
         reply_markup=client_reply_menu(),
     )
     webapp_keyboard = start_webapp_keyboard()
     if webapp_keyboard:
         await message.answer(texts.BOOK_VIA_WEBAPP, reply_markup=webapp_keyboard)
+
+
+@router.message(Command("privacy"))
+async def client_privacy(message: Message, state: FSMContext, master_id: int) -> None:
+    if message.from_user.id == master_id:
+        return
+    if config.WEBAPP_PUBLIC_URL:
+        url = f"{config.WEBAPP_PUBLIC_URL}/privacy"
+        text = f"{texts.PRIVACY_TITLE}: {url}\n\n{texts.CLIENT_PRIVACY_HINT}"
+    else:
+        text = (
+            f"{texts.PRIVACY_TITLE}.\n"
+            "Бот хранит имя, телефон и историю записей только для записи и напоминаний; "
+            "данные не передаются третьим лицам.\n"
+            f"{texts.CLIENT_PRIVACY_HINT}"
+        )
+    await message.answer(text)
+
+
+@router.message(Command("delete_data"))
+async def client_delete_data_request(message: Message, state: FSMContext, master_id: int) -> None:
+    if message.from_user.id == master_id:
+        return
+    keyboard = inline_keyboard([
+        (texts.DELETE_DATA_YES, "client_delete_yes"),
+        (texts.DELETE_DATA_NO, "client_delete_no"),
+    ])
+    await message.answer(texts.DELETE_DATA_QUESTION, reply_markup=keyboard)
+
+
+@router.callback_query(F.data == "client_delete_yes")
+async def client_delete_data_confirm(
+    callback: CallbackQuery, state: FSMContext, db: SalonDB, bot, master_id: int
+) -> None:
+    # Активные записи клиента (включая ручные профили с тем же телефоном)
+    # исчезнут вместе с данными — мастер должен узнать об освободившихся слотах.
+    active_bookings = db.active_bookings_for_deletion(callback.from_user.id)
+    deleted = db.delete_client_data(callback.from_user.id)
+    await state.clear()
+    for booking in active_bookings:
+        try:
+            await notify_master(bot, master_id, booking, "Запись отменена (клиент удалил данные)")
+        except Exception:
+            logging.exception("Не удалось уведомить мастера об удалении данных клиента")
+        await safe_refresh_open_day(
+            bot, db, master_id, texts.local_time(booking["start_at"]).date()
+        )
+    try:
+        await callback.message.edit_text(
+            texts.DELETE_DATA_DONE if deleted else texts.DELETE_DATA_EMPTY
+        )
+    except TelegramBadRequest:
+        await callback.message.answer(
+            texts.DELETE_DATA_DONE if deleted else texts.DELETE_DATA_EMPTY
+        )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "client_delete_no")
+async def client_delete_data_cancel(callback: CallbackQuery) -> None:
+    try:
+        await callback.message.edit_text(texts.DELETE_DATA_CANCELLED)
+    except TelegramBadRequest:
+        await callback.message.answer(texts.DELETE_DATA_CANCELLED)
+    await callback.answer()
 
 
 @menu_interruptible

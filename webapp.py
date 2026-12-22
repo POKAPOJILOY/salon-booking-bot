@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import hmac
+import html
 import json
 import logging
 import time
@@ -14,7 +15,7 @@ from aiohttp import web
 import config
 import texts
 from client import valid_name, valid_phone
-from database import LOCAL_TZ, SalonDB, SlotUnavailable, local_time, utc_now
+from database import BOOKING_SERVICE_SELECT, LOCAL_TZ, SalonDB, SlotUnavailable, local_time, utc_now
 from keyboards import booking_actions
 from notifications import notify_master
 from views import bookings_for_day, compress_free_slots, free_slots_for_day
@@ -34,7 +35,7 @@ APP_HTML = """
 <meta name="color-scheme" content="light dark"><title>Запись на маникюр</title>
 <style>
 :root{color-scheme:light dark;--target:44px;
---bg:#F6F1EA;--card:#FFFDF9;--text:#2C2420;--muted:#8B7C70;--accent:#7A2E3F;--accent-ink:#FFFDF9;
+--bg:#F6F1EA;--card:#FFFDF9;--text:#2C2420;--muted:#6F6157;--accent:#7A2E3F;--accent-ink:#FFFDF9;
 --soft:#F1E4DE;--line:rgba(44,36,32,.14);--err:#A63A3A;--ok:#3E7A4E}
 @media(prefers-color-scheme:dark){:root{
 --bg:#1F1A17;--card:#2B241F;--text:#F0E7DD;--muted:#B4A397;--accent:#D8959F;--accent-ink:#2B161B;
@@ -102,7 +103,7 @@ border-radius:14px;padding:12px 18px;font-weight:700;font-size:15px;transition:o
 .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 16px;margin:14px 0 0}
 .card .row{display:flex;justify-content:space-between;gap:12px;padding:5px 0;font-size:14px}
 .card .row .k{color:var(--muted)}
-.card .row .v{font-weight:600;text-align:right}
+.card .row .v{font-weight:600;text-align:right;overflow-wrap:anywhere}
 .card .row.total{border-top:1px solid var(--line);margin-top:6px;padding-top:10px}
 .card .row.total .v{font-family:Georgia,serif;font-size:17px}
 label{display:block;font-size:13px;color:var(--muted);margin:12px 0 4px}
@@ -110,6 +111,7 @@ input{width:100%;min-height:var(--target);padding:10px 14px;border:1.5px solid v
 background:var(--card);color:inherit;font:inherit;font-size:16px}
 input:focus{outline:2px solid var(--accent);outline-offset:0}
 .err{color:var(--err);font-size:13px;min-height:18px;margin:8px 0 0}
+a.link{color:var(--accent);font-weight:600;text-decoration:underline;text-underline-offset:2px}
 /* состояния */
 .state{padding:44px 0;text-align:center}
 .state .ico{display:inline-flex;width:56px;height:56px;border-radius:50%;align-items:center;justify-content:center;
@@ -134,6 +136,8 @@ background:var(--card);border:1.5px solid var(--line);font-size:14px;text-align:
 .mrow.blk{border-style:dashed;color:var(--err)}
 .mrow.plain{color:var(--muted)}
 .nav button.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.datepick{width:100%;min-height:var(--target);border-radius:12px;background:var(--card);border:1.5px solid var(--line);
+color:inherit;font:inherit;font-size:16px;padding:8px 12px;margin:0 0 10px}
 .confirmbar{display:flex;gap:8px;margin:0 0 4px}
 .confirmbar .btn{width:auto;min-height:var(--target);padding:9px 16px;font-size:14px}
 .danger{background:var(--err);color:#fff}
@@ -145,7 +149,7 @@ const initData=(new URLSearchParams(location.hash.slice(1))).get('tgWebAppData')
 const params=new URLSearchParams(location.search);
 const masterMode=location.pathname.indexOf('master')>-1;
 const money=n=>new Intl.NumberFormat('ru-RU').format(n)+' ₽';
-const MASTER={name:'__MASTER_NAME__',tagline:'__MASTER_TAGLINE__',photo:'__MASTER_PHOTO__'};
+const MASTER={name:'__MASTER_NAME__',tagline:'__MASTER_TAGLINE__',photo:'__MASTER_PHOTO__',address:'__MASTER_ADDRESS__',mapUrl:'__MASTER_MAP_URL__',contact:'__MASTER_CONTACT__'};
 function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e}
 const SVG={
  back:'<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M10 3L5 8l5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -158,6 +162,7 @@ async function api(path,opts){
  opts=opts||{};opts.headers=Object.assign({'X-Telegram-Init-Data':initData},opts.headers||{});
  if(opts.body)opts.headers['Content-Type']='application/json';
  const r=await fetch(path,opts);let data={};try{data=await r.json()}catch(e){}
+ if(r.status===401){const err=new Error('Сессия устарела — закройте и откройте приложение заново из Telegram.');err.code='unauthorized';throw err}
  if(!r.ok){const err=new Error(data.error||('Ошибка '+r.status));err.code=data.code||'';throw err}
  return data;
 }
@@ -182,7 +187,7 @@ function loading(crumb,title,back){
  header(crumb,title,'',back);
  const p=el('p','muted');p.innerHTML='<span class="spin"></span>Загружаем…';app.appendChild(p);
 }
-function loadError(msg,retry){
+function loadError(msg,retry,back){
  app.innerHTML='';app.appendChild(masthead());
  const box=el('div','state');
  const ico=el('span','ico');ico.innerHTML=SVG.warn;box.appendChild(ico);
@@ -190,12 +195,15 @@ function loadError(msg,retry){
  box.appendChild(el('p','',msg));
  app.appendChild(box);
  const b=el('button','btn btn-primary','Повторить');b.onclick=retry;
- const zone=el('div','cta-zone');zone.appendChild(b);app.appendChild(zone);
+ const zone=el('div','cta-zone');zone.appendChild(b);
+ if(back)zone.appendChild(ghostBtn('Назад',back));
+ app.appendChild(zone);
 }
-function ctaZone(primary,secondary){
+function ctaZone(primary,secondary,...more){
  const zone=el('div','cta-zone');
  zone.appendChild(primary);
  if(secondary)zone.appendChild(secondary);
+ more.forEach(b=>{if(b)zone.appendChild(b)});
  app.appendChild(zone);
  return primary;
 }
@@ -204,7 +212,7 @@ function ghostBtn(text,onclick){const b=el('button','btn btn-ghost',text);b.oncl
 function mark(){const m=el('span','mark');m.innerHTML=SVG.check;return m}
 
 /* ---------- клиент ---------- */
-const S={step:'service',invite:params.get('invite'),info:null,services:null,service:null,day:null,dayLabel:null,slot:null,booking:null,busy:false};
+const S={step:'service',invite:params.get('invite'),info:null,services:null,service:null,day:null,dayLabel:null,slot:null,booking:null,busy:false,cancelConfirm:false,cancelError:'',r:null};
 async function startClient(){
  try{
   if(S.invite){
@@ -219,6 +227,7 @@ async function startClient(){
    }
   }else{
    S.services=(await api('/api/services')).services;
+   try{const mine=await api('/api/my/active');S.active=(mine.bookings||[])[0]||null}catch(e){S.active=null}
    S.step=S.services.length?'service':'noservices';
   }
   render();
@@ -230,10 +239,17 @@ async function startClient(){
 function render(){
  ({service:renderServices,pick:renderPick,date:renderDays,time:renderSlots,confirm:renderConfirm,
    windows:renderWindows,nowindows:renderNoWindows,noservices:renderNoServices,
-   success:renderSuccess,already:renderAlready}[S.step])();
+   success:renderSuccess,already:renderAlready,m_date:renderMyDates,m_time:renderMyTimes,
+   m_confirm:renderMyConfirm,m_done:renderMyDone,cancelled:renderCancelled}[S.step])();
 }
 function renderServices(){
  header('Запись','Выберите услугу',MASTER.tagline?null:'Что делаем сегодня?');
+ if(S.active){
+  const m=ghostBtn('📋 Моя запись: '+S.active.day_label+', '+S.active.time+' — управлять',()=>{
+   S.booking=S.active;S.cancelConfirm=false;S.cancelError='';S.step='already';render();
+  });
+  m.style.margin='0 0 12px';app.appendChild(m);
+ }
  const list=el('div','list');
  S.services.forEach(s=>{
   const b=el('button','opt'+(S.service&&S.service.id===s.id?' on':''));
@@ -305,6 +321,11 @@ function renderNoServices(){
  box.appendChild(el('h2','','Пока нет доступных услуг'));
  box.appendChild(el('p','','Мастер обновит прайс — загляните позже.'));
  app.appendChild(box);
+ if(S.active){
+  ctaZone(ghostBtn('📋 Моя запись: '+S.active.day_label+', '+S.active.time+' — управлять',()=>{
+   S.booking=S.active;S.cancelConfirm=false;S.cancelError='';S.step='already';render();
+  }));
+ }
 }
 function renderBadInvite(){
  app.innerHTML='';app.appendChild(masthead());
@@ -386,6 +407,7 @@ function renderConfirm(){
  row('Услуга',S.service.name);
  row('Дата',S.dayLabel||'');
  row('Время',S.slot?S.slot.time:'');
+ if(MASTER.address)row('Адрес',MASTER.address);
  const total=el('div','row total');total.appendChild(el('span','k','Стоимость'));
  total.appendChild(el('span','v',money(S.service.price)));card.appendChild(total);
  app.appendChild(card);
@@ -422,6 +444,9 @@ function renderConfirm(){
   }
  };
  ctaZone(cta);
+ const privacy=el('p','note','Нажимая «Подтвердить запись», вы соглашаетесь на обработку персональных данных. ');
+ const pl=el('a','link','Политика конфиденциальности');pl.href='/privacy';pl.target='_blank';pl.rel='noopener';
+ privacy.appendChild(pl);app.appendChild(privacy);
  app.appendChild(el('p','note','Имя и телефон можно изменить — они нужны только для связи.'));
  function alertInline(msg){const n=el('p','err',msg);app.insertBefore(n,app.firstChild)}
 }
@@ -433,6 +458,13 @@ function bookingCard(parent,b){
  row('Время',b.time);
  if(b.duration_min!==undefined)row('Длительность',b.duration_min+' мин');
  if(b.price!==undefined)row('Стоимость',money(b.price));
+ if(MASTER.address)row('Адрес',MASTER.address);
+ if(MASTER.contact)row('Связь',MASTER.contact);
+ if(MASTER.mapUrl){
+  const r=el('div','row');r.appendChild(el('span','k','Карта'));
+  const v=el('span','v');const a=el('a','link','Открыть карту');a.href=MASTER.mapUrl;a.target='_blank';a.rel='noopener';
+  v.appendChild(a);r.appendChild(v);card.appendChild(r);
+ }
  parent.appendChild(card);
 }
 /* Экранирование текста iCalendar (RFC 5545). Слэш/CR/LF — через коды символов,
@@ -463,8 +495,8 @@ function foldIcs(line){
  out.push(cur);
  return out.map((l,i)=>i===0?l:' '+l);
 }
-/* Одиночное событие из данных свежесозданной записи (ics-поля посчитал сервер).
-   Адреса в проекте нет — LOCATION не добавляем. */
+/* Одиночное событие из данных записи (ics-поля посчитал сервер): UID общий для
+   цепочки переносов, SEQUENCE растёт — календарь обновляет событие. */
 function downloadIcs(){
  const b=S.booking;
  if(!b||!b.ics)return;
@@ -472,10 +504,12 @@ function downloadIcs(){
   'BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//salon-booking-bot//booking//RU','BEGIN:VEVENT',
   'UID:'+b.ics.uid,
   'DTSTAMP:'+b.ics.dtstamp,
+  'SEQUENCE:'+(b.ics.sequence||0),
   'DTSTART:'+b.ics.dtstart,
   'DTEND:'+b.ics.dtend,
   'SUMMARY:'+icsEscape(b.service_name),
   'DESCRIPTION:'+icsEscape('Запись: '+b.service_name+', '+b.duration_min+' мин, '+money(b.price)),
+  ...(MASTER.address?['LOCATION:'+icsEscape(MASTER.address)]:[]),
   'END:VEVENT','END:VCALENDAR'
  ];
  const crlf=String.fromCharCode(13,10);
@@ -509,9 +543,161 @@ function renderAlready(){
  const box=el('div','state');
  const ico=el('span','ico');ico.innerHTML=SVG.cal;box.appendChild(ico);
  box.appendChild(el('h2','','У вас уже есть запись'));
- box.appendChild(el('p','','Чтобы перенести или отменить её, используйте кнопки в сообщении от бота.'));
+ if(!S.booking||!S.booking.id){
+  box.appendChild(el('p','','Чтобы перенести или отменить её, используйте кнопки в сообщении от бота.'));
+  app.appendChild(box);bookingCard(app,S.booking);return;
+ }
+ box.appendChild(el('p','','Её можно перенести или отменить прямо здесь.'));
  app.appendChild(box);
  bookingCard(app,S.booking);
+ if(S.cancelError)app.appendChild(el('p','err',S.cancelError));
+ if(S.cancelConfirm){
+  app.appendChild(el('p','err','Отменить запись? Время снова станет доступно другим клиенткам.'));
+  const bar=el('div','confirmbar');
+  const yes=el('button','btn danger','Да, отменить');yes.onclick=cancelMyBooking;
+  const no=el('button','btn btn-ghost','Оставить');no.onclick=()=>{S.cancelConfirm=false;S.cancelError='';render()};
+  bar.appendChild(yes);bar.appendChild(no);app.appendChild(bar);
+  const zone=el('div','cta-zone');zone.appendChild(ghostBtn('Назад к записи',()=>{S.cancelConfirm=false;render()}));app.appendChild(zone);
+  return;
+ }
+ const resch=ghostBtn('🔄 Перенести запись',startMyReschedule);
+ const cancel=ghostBtn('❌ Отменить запись',()=>{S.cancelConfirm=true;S.cancelError='';render()});
+ const cal=S.booking.ics?ghostBtn('📅 Добавить в календарь',downloadIcs):null;
+ const hasTg=window.Telegram&&window.Telegram.WebApp&&window.Telegram.WebApp.close;
+ if(hasTg)ctaZone(primaryBtn('Готово',()=>window.Telegram.WebApp.close()),resch,cancel,cal);
+ else{const zone=el('div','cta-zone');zone.appendChild(resch);zone.appendChild(cancel);if(cal)zone.appendChild(cal);app.appendChild(zone)}
+}
+function startMyReschedule(){
+ S.cancelConfirm=false;S.cancelError='';
+ S.r={bookingId:S.booking.id,days:null,today:null,day:null,dayLabel:null,slots:null,slot:null,err:'',busy:false};
+ S.step='m_date';render();
+}
+async function renderMyDates(){
+ const r=S.r;if(!r)return startClient();
+ const back=()=>{S.step='already';render()};
+ loading('Перенос записи','Выберите дату',back);
+ try{
+  const data=await api('/api/my/reschedule?booking_id='+r.bookingId);
+  r.today=data.today;r.days=data.days;r.map={};data.days.forEach(d=>r.map[d.date]=d.label);
+  renderMyDatesView();
+ }catch(e){loadError(e.message,renderMyDates,()=>{S.step='already';render()})}
+}
+function renderMyDatesView(){
+ const r=S.r;if(!r)return startClient();
+ const back=()=>{S.step='already';render()};
+ app.innerHTML='';app.appendChild(masthead());
+ const b=el('button','back');b.innerHTML=SVG.back+'Назад';b.onclick=back;app.appendChild(b);
+ app.appendChild(el('p','crumb','Перенос записи'));
+ app.appendChild(el('h2','','Выберите дату'));
+ app.appendChild(el('p','sub',S.booking.service_name+' · '+money(S.booking.price)+' · '+S.booking.duration_min+' мин'));
+ const wd=el('div','wd');['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].forEach(d=>wd.appendChild(el('span','',d)));
+ const cal=el('div','cal');
+ const cells=[];
+ for(let i=0;i<14;i++){
+  const d=new Date(r.today+'T00:00:00');d.setDate(d.getDate()+i);
+  const iso=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+  cells.push({iso:iso,day:d.getDate(),wd:(d.getDay()+6)%7,on:!!r.map[iso],label:r.map[iso]});
+ }
+ for(let i=0;i<cells[0].wd;i++)cal.appendChild(el('span','off'));
+ cells.forEach(c=>{
+  const btn=el('button','cell'+(r.day===c.iso?' on':''),String(c.day));
+  if(!c.on){btn.disabled=true}else{btn.onclick=()=>{r.day=c.iso;r.dayLabel=c.label;r.slot=null;r.slots=null;r.err='';renderMyDatesView()}}
+  cal.appendChild(btn);
+ });
+ app.appendChild(wd);app.appendChild(cal);
+ if(!r.days.length)app.appendChild(el('p','sub','Свободных дат для переноса нет — попробуйте позже.'));
+ if(r.err)app.appendChild(el('p','err',r.err));
+ const cta=primaryBtn('Продолжить',()=>{S.step='m_time';render()});cta.disabled=!r.day;
+ ctaZone(cta);
+}
+async function renderMyTimes(){
+ const r=S.r;if(!r||!r.day)return startMyReschedule();
+ const back=()=>{r.slot=null;r.err='';S.step='m_date';render()};
+ loading('Перенос записи','Выберите время',back);
+ try{
+  const data=await api('/api/my/reschedule/slots?booking_id='+r.bookingId+'&date='+r.day);
+  r.slots=data.slots;r.dayLabel=data.label;
+  renderMyTimesView();
+ }catch(e){loadError(e.message,renderMyTimes,()=>{S.step='m_date';render()})}
+}
+function renderMyTimesView(){
+ const r=S.r;if(!r||!r.day)return startMyReschedule();
+ const back=()=>{r.slot=null;r.err='';S.step='m_date';render()};
+ app.innerHTML='';app.appendChild(masthead());
+ const b=el('button','back');b.innerHTML=SVG.back+'Назад';b.onclick=back;app.appendChild(b);
+ app.appendChild(el('p','crumb','Перенос записи'));
+ app.appendChild(el('h2','',r.dayLabel||'Выберите время'));
+ app.appendChild(el('p','sub',S.booking.service_name+' · '+money(S.booking.price)+' · '+S.booking.duration_min+' мин'));
+ if(r.err)app.appendChild(el('p','err',r.err));
+ const grid=el('div','tgrid');
+ (r.slots||[]).forEach(s=>{
+  const c=el('button','cell'+(r.slot&&r.slot.time===s.time?' on':''),s.time);
+  c.onclick=()=>{r.slot={start:s.start,time:s.time};r.err='';renderMyTimesView()};
+  grid.appendChild(c);
+ });
+ app.appendChild(grid);
+ if(!(r.slots||[]).length)app.appendChild(el('p','sub','На этот день свободного времени уже нет. Выберите другую дату.'));
+ const cta=primaryBtn('Продолжить',()=>{S.step='m_confirm';render()});cta.disabled=!r.slot;
+ ctaZone(cta);
+}
+function renderMyConfirm(){
+ const r=S.r;if(!r||!r.slot)return startMyReschedule();
+ header('Перенос записи','Подтвердите перенос','',()=>{S.step='m_time';render()});
+ const card=el('div','card');
+ function row(k,v){const d=el('div','row');d.appendChild(el('span','k',k));d.appendChild(el('span','v',v));card.appendChild(d)}
+ row('Услуга',S.booking.service_name);
+ row('Было',S.booking.day_label+', '+S.booking.time);
+ row('Станет',r.dayLabel+', '+r.slot.time);
+ const total=el('div','row total');total.appendChild(el('span','k','Стоимость'));
+ total.appendChild(el('span','v',money(S.booking.price)));card.appendChild(total);
+ app.appendChild(card);
+ const err=el('p','err','');app.appendChild(err);
+ const cta=el('button','btn btn-primary','Подтвердить перенос');
+ cta.onclick=async()=>{
+  if(r.busy)return;r.busy=true;cta.disabled=true;cta.textContent='Переносим…';err.textContent='';
+  try{
+   const data=await api('/api/my/reschedule',{method:'POST',body:JSON.stringify({booking_id:r.bookingId,start:r.slot.start})});
+   S.booking=data.booking;S.r=null;S.cancelConfirm=false;S.cancelError='';S.step='m_done';render();
+  }catch(e){
+   r.busy=false;
+   if(e.code==='slot_taken'){r.slot=null;r.slots=null;r.err=e.message;r.busy=false;S.step='m_time';render()}
+   else if(e.message.indexOf('не найдена')>=0){S.r=null;S.booking=null;S.active=null;S.step='service';startClient()}
+   else{err.textContent=e.message;cta.disabled=false;cta.textContent='Подтвердить перенос'}
+  }
+ };
+ ctaZone(cta);
+}
+function renderMyDone(){
+ app.innerHTML='';app.appendChild(masthead());
+ const box=el('div','state');
+ const ico=el('span','ico');ico.innerHTML=SVG.ok;box.appendChild(ico);
+ box.appendChild(el('h2','','Запись перенесена'));
+ box.appendChild(el('p','','Мы напомним о визите заранее.'));
+ app.appendChild(box);
+ bookingCard(app,S.booking);
+ app.appendChild(el('p','note','Если вы добавляли запись в календарь, скачайте файл заново — событие обновится.'));
+ const cal=ghostBtn('📅 Обновить в календаре',downloadIcs);
+ const hasTg=window.Telegram&&window.Telegram.WebApp&&window.Telegram.WebApp.close;
+ if(hasTg)ctaZone(primaryBtn('Готово',()=>window.Telegram.WebApp.close()),cal);
+ else ctaZone(primaryBtn('Готово',()=>{S.step='already';render()}),cal);
+}
+function renderCancelled(){
+ app.innerHTML='';app.appendChild(masthead());
+ const box=el('div','state');
+ const ico=el('span','ico');ico.innerHTML=SVG.cal;box.appendChild(ico);
+ box.appendChild(el('h2','','Запись отменена'));
+ box.appendChild(el('p','','Время снова свободно. Можно записаться заново в любой момент.'));
+ app.appendChild(box);
+ ctaZone(primaryBtn('Записаться снова',()=>{
+  S.invite=null;S.info=null;S.booking=null;S.service=null;S.day=null;S.slot=null;S.r=null;S.step='service';startClient();
+ }));
+}
+async function cancelMyBooking(){
+ if(!S.booking||!S.booking.id)return;
+ try{
+  await api('/api/my/cancel',{method:'POST',body:JSON.stringify({booking_id:S.booking.id})});
+  S.booking=null;S.active=null;S.cancelConfirm=false;S.cancelError='';S.step='cancelled';render();
+ }catch(e){S.cancelConfirm=false;S.cancelError=e.message;render()}
 }
 
 /* ---------- мастер ---------- */
@@ -534,6 +720,10 @@ function renderMaster(){
  const today=el('button','','Сегодня');today.onclick=()=>{M.date=null;loadDay()};
  const next=el('button','','Завтра →');next.onclick=()=>{M.date=d.next;loadDay()};
  nav.appendChild(prev);nav.appendChild(today);nav.appendChild(next);app.appendChild(nav);
+ const pick=el('input');pick.type='date';pick.className='datepick';pick.value=d.date;
+ pick.setAttribute('aria-label','Выбрать дату');
+ pick.onchange=()=>{if(pick.value){M.date=pick.value;loadDay()}};
+ app.appendChild(pick);
  if(d.closed){
   const box=el('div','state');const ico=el('span','ico');ico.innerHTML=SVG.cal;box.appendChild(ico);
   box.appendChild(el('h2','','Выходной день'));app.appendChild(box);return;
@@ -612,8 +802,12 @@ function bookingDetail(item){
   no.onclick=()=>{M.confirmCancel=null;renderMaster()};
   bar.appendChild(yes);bar.appendChild(no);card.appendChild(bar);
  }else{
+  const move=el('button','btn btn-ghost','🔄 Перенести запись');
+  move.style.marginTop='10px';
+  move.onclick=()=>startMasterReschedule(item);
+  card.appendChild(move);
   const btn=el('button','btn btn-ghost','Отменить запись');
-  btn.style.marginTop='10px';
+  btn.style.marginTop='8px';
   btn.onclick=()=>{M.confirmCancel=item.id;renderMaster()};
   card.appendChild(btn);
  }
@@ -742,14 +936,116 @@ async function submitBlock(start,end,reason){
 }
 async function unblock(id){
  try{await api('/api/day/unblock',{method:'POST',body:JSON.stringify({block_id:id})});await loadDay()}
- catch(e){loadError(e.message,loadDay)}
+ catch(e){const msg=e.message;await loadDay();M.warn=msg;renderMaster()}
 }
 async function cancelBooking(id){
  try{
   const data=await api('/api/day/cancel',{method:'POST',body:JSON.stringify({booking_id:id})});
   await loadDay();
   if(data.notification_failed){M.warn='Запись отменена, но клиент не уведомлён — свяжитесь с ним вручную.';renderMaster()}
- }catch(e){loadError(e.message,loadDay)}
+ }catch(e){const msg=e.message;await loadDay();M.warn=msg;renderMaster()}
+}
+
+/* ---------- мастер: перенос записи ---------- */
+function startMasterReschedule(item){
+ M.selected=null;M.sheet=null;M.confirmCancel=null;
+ M.mr={bookingId:item.id,item:item,today:null,days:null,map:{},day:null,dayLabel:null,slots:null,slot:null,err:'',busy:false};
+ loadMasterRescheduleDates();
+}
+async function loadMasterRescheduleDates(){
+ const r=M.mr;if(!r)return loadDay();
+ try{
+  const data=await api('/api/day/reschedule?booking_id='+r.bookingId);
+  r.today=data.today;r.days=data.days;r.map={};data.days.forEach(d=>r.map[d.date]=d.label);
+  renderMasterRescheduleDates();
+ }catch(e){loadError(e.message,loadMasterRescheduleDates,()=>{M.mr=null;loadDay()})}
+}
+function renderMasterRescheduleDates(){
+ const r=M.mr;if(!r)return loadDay();
+ app.innerHTML='';app.appendChild(masthead());
+ const back=el('button','back');back.innerHTML=SVG.back+'К дню';back.onclick=()=>{M.mr=null;loadDay()};app.appendChild(back);
+ app.appendChild(el('p','crumb','Перенос записи'));
+ app.appendChild(el('h2','','Выберите дату'));
+ app.appendChild(el('p','sub',r.item.client+' · '+r.item.service+' · '+r.item.duration_min+' мин'));
+ const wd=el('div','wd');['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].forEach(d=>wd.appendChild(el('span','',d)));
+ const cal=el('div','cal');
+ const cells=[];
+ for(let i=0;i<14;i++){
+  const d=new Date(r.today+'T00:00:00');d.setDate(d.getDate()+i);
+  const iso=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+  cells.push({iso:iso,day:d.getDate(),wd:(d.getDay()+6)%7,on:!!r.map[iso]});
+ }
+ for(let i=0;i<cells[0].wd;i++)cal.appendChild(el('span','off'));
+ cells.forEach(c=>{
+  const btn=el('button','cell'+(r.day===c.iso?' on':''),String(c.day));
+  if(!c.on){btn.disabled=true}else{btn.onclick=()=>{r.day=c.iso;r.dayLabel=r.map[c.iso];r.slot=null;r.slots=null;r.err='';renderMasterRescheduleDates()}}
+  cal.appendChild(btn);
+ });
+ app.appendChild(wd);app.appendChild(cal);
+ if(!r.days.length)app.appendChild(el('p','sub','Свободных дат для переноса нет.'));
+ if(r.err)app.appendChild(el('p','err',r.err));
+ const cta=primaryBtn('Продолжить',()=>{r.err='';loadMasterRescheduleSlots()});cta.disabled=!r.day;
+ ctaZone(cta);
+ app.style.paddingBottom='calc(88px + env(safe-area-inset-bottom,0px))';
+}
+async function loadMasterRescheduleSlots(){
+ const r=M.mr;if(!r||!r.day){renderMasterRescheduleDates();return}
+ try{
+  const data=await api('/api/day/reschedule/slots?booking_id='+r.bookingId+'&date='+r.day);
+  r.slots=data.slots;r.dayLabel=data.label;renderMasterRescheduleSlots();
+ }catch(e){loadError(e.message,loadMasterRescheduleSlots,()=>renderMasterRescheduleDates())}
+}
+function renderMasterRescheduleSlots(){
+ const r=M.mr;if(!r)return loadDay();
+ app.innerHTML='';app.appendChild(masthead());
+ const back=el('button','back');back.innerHTML=SVG.back+'Назад';back.onclick=()=>{r.err='';r.slot=null;renderMasterRescheduleDates()};app.appendChild(back);
+ app.appendChild(el('p','crumb','Перенос записи'));
+ app.appendChild(el('h2','',r.dayLabel||'Выберите время'));
+ app.appendChild(el('p','sub',r.item.client+' · '+r.item.service+' · '+r.item.duration_min+' мин'));
+ if(r.err)app.appendChild(el('p','err',r.err));
+ const grid=el('div','tgrid');
+ (r.slots||[]).forEach(s=>{
+  const c=el('button','cell'+(r.slot&&r.slot.time===s.time?' on':''),s.time);
+  c.onclick=()=>{r.slot={start:s.start,time:s.time};r.err='';renderMasterRescheduleSlots()};
+  grid.appendChild(c);
+ });
+ app.appendChild(grid);
+ if(!(r.slots||[]).length)app.appendChild(el('p','sub','На этот день свободного времени нет. Выберите другую дату.'));
+ const cta=primaryBtn('Продолжить',()=>{if(r.slot)renderMasterRescheduleConfirm()});cta.disabled=!r.slot;
+ ctaZone(cta);
+ app.style.paddingBottom='calc(88px + env(safe-area-inset-bottom,0px))';
+}
+function renderMasterRescheduleConfirm(){
+ const r=M.mr;if(!r||!r.slot)return loadMasterRescheduleSlots();
+ app.innerHTML='';app.appendChild(masthead());
+ const back=el('button','back');back.innerHTML=SVG.back+'Назад';back.onclick=()=>renderMasterRescheduleSlots();app.appendChild(back);
+ app.appendChild(el('p','crumb','Перенос записи'));
+ app.appendChild(el('h2','','Подтвердите перенос'));
+ const card=el('div','card');
+ function row(k,v){const d=el('div','row');d.appendChild(el('span','k',k));d.appendChild(el('span','v',v));card.appendChild(d)}
+ row('Клиент',r.item.client);
+ row('Услуга',r.item.service+' · '+r.item.duration_min+' мин');
+ row('Было',M.data.title+', '+r.item.start+'–'+r.item.end);
+ row('Станет',r.dayLabel+', '+r.slot.time);
+ card.appendChild(el('p','note','Клиент получит подтверждение переноса в чате с ботом.'));
+ app.appendChild(card);
+ const err=el('p','err','');app.appendChild(err);
+ const cta=el('button','btn btn-primary','Подтвердить перенос');
+ cta.onclick=async()=>{
+  if(r.busy)return;r.busy=true;cta.disabled=true;cta.textContent='Переносим…';err.textContent='';
+  try{
+   const data=await api('/api/day/reschedule',{method:'POST',body:JSON.stringify({booking_id:r.bookingId,start:r.slot.start})});
+   const failed=data.notification_failed;M.mr=null;await loadDay();
+   if(failed){M.warn='Запись перенесена, но клиент не уведомлён — свяжитесь с ним вручную.';renderMaster()}
+  }catch(e){
+   r.busy=false;cta.disabled=false;cta.textContent='Подтвердить перенос';
+   if(e.code==='slot_taken'){r.slot=null;r.slots=null;r.err=e.message;loadMasterRescheduleSlots()}
+   else if(e.message.indexOf('не найдена')>=0){M.mr=null;await loadDay();M.warn=e.message;renderMaster()}
+   else{err.textContent=e.message}
+  }
+ };
+ ctaZone(cta);
+ app.style.paddingBottom='calc(88px + env(safe-area-inset-bottom,0px))';
 }
 
 if(masterMode){loadDay()}else{startClient()}
@@ -811,7 +1107,62 @@ def render_page_html() -> str:
         .replace("'__MASTER_NAME__'", js(name))
         .replace("'__MASTER_TAGLINE__'", js(config.MASTER_TAGLINE))
         .replace("'__MASTER_PHOTO__'", js(config.MASTER_PHOTO_URL))
+        .replace("'__MASTER_ADDRESS__'", js(config.MASTER_ADDRESS))
+        .replace("'__MASTER_MAP_URL__'", js(config.MASTER_MAP_URL))
+        .replace("'__MASTER_CONTACT__'", js(config.MASTER_CONTACT))
     )
+
+
+def render_privacy_html() -> str:
+    name = html.escape(config.MASTER_DISPLAY_NAME or "мастер маникюра")
+    contacts = []
+    if config.MASTER_ADDRESS:
+        contacts.append(f"Адрес: {html.escape(config.MASTER_ADDRESS)}")
+    if config.MASTER_CONTACT:
+        contacts.append(f"Связь: {html.escape(config.MASTER_CONTACT)}")
+    if config.MASTER_MAP_URL:
+        contacts.append(
+            f'<a href="{html.escape(config.MASTER_MAP_URL, quote=True)}" target="_blank" rel="noopener">Открыть карту</a>'
+        )
+    contact_block = (
+        "<p>" + "<br>".join(contacts) + "</p>" if contacts else ""
+    )
+    return f"""<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark"><title>Политика конфиденциальности</title>
+<style>
+:root{{color-scheme:light dark;--bg:#F6F1EA;--card:#FFFDF9;--text:#2C2420;--muted:#6F6157;--accent:#7A2E3F;--line:rgba(44,36,32,.14)}}
+@media(prefers-color-scheme:dark){{:root{{--bg:#1F1A17;--card:#2B241F;--text:#F0E7DD;--muted:#B4A397;--accent:#D8959F;--line:rgba(240,231,221,.16)}}}}
+*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.5}}
+main{{max-width:640px;margin:0 auto;padding:24px 16px 40px}}h1{{font-family:Georgia,"Times New Roman",serif;font-size:24px;margin:0 0 6px}}
+h2{{font-size:17px;margin:22px 0 6px}}p,li{{font-size:14px}}.muted{{color:var(--muted);font-size:13px}}
+.card{{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px 18px;margin:16px 0}}
+ul{{padding-left:20px;margin:6px 0}}a{{color:var(--accent)}}
+</style></head><body><main>
+<h1>Политика конфиденциальности</h1>
+<p class="muted">Мастер: {name} · редакция от 22.12.2026</p>
+<div class="card">
+<h2>Какие данные обрабатываются</h2>
+<ul>
+<li>имя и номер телефона, которые вы указываете при записи;</li>
+<li>ваш Telegram ID и история записей (услуга, дата, время, цена);</li>
+<li>технические данные работы бота, необходимые для записи и напоминаний.</li>
+</ul>
+<h2>Зачем</h2>
+<p>Только для записи к мастеру, подтверждения, напоминаний о визите, переноса или отмены записи и повторного приглашения. Данные не продаются и не передаются третьим лицам, кроме случаев, предусмотренных законом.</p>
+<h2>Сколько хранятся</h2>
+<p>До удаления по вашему запросу или до прекращения работы бота. Мастер может удалить устаревшие данные.</p>
+<h2>Ваши права</h2>
+<p>Вы можете удалить свои данные прямо в боте командой <b>/delete_data</b> или обратившись к мастеру. После удаления активные записи отменяются, история стирается без возможности восстановления.</p>
+{contact_block}
+<p class="muted">Продолжая запись, вы соглашаетесь с обработкой перечисленных данных.</p>
+</div>
+</main></body></html>"""
+
+
+async def privacy_page(request: web.Request) -> web.Response:
+    return web.Response(text=render_privacy_html(), content_type="text/html")
 
 
 async def page(request: web.Request) -> web.Response:
@@ -891,11 +1242,8 @@ async def invite_info(request: web.Request) -> web.Response:
         current = db.get_booking(active["id"])
         local = local_time(current["start_at"])
         active_booking = {
-            "service_name": current["service_name"],
-            "day_label": texts.format_day(local.date()),
-            "time": f"{local:%H:%M}",
-            "price": current["price"],
-            "duration_min": current["duration_min"],
+            **_client_booking_payload(current, db),
+            "ics": booking_ics(current, db),
         }
     return web.json_response({
         "service_id": old["service_id"],
@@ -979,33 +1327,282 @@ async def booking_create(request: web.Request) -> web.Response:
     from day_widget import safe_refresh_open_day
 
     await safe_refresh_open_day(bot, db, master_id, local_time(booking["start_at"]).date())
+    return web.json_response({"ok": True, "booking": booking_payload(booking, db)})
+
+
+def booking_payload(booking, db: SalonDB | None = None) -> dict:
     local = local_time(booking["start_at"])
-    return web.json_response({
-        "ok": True,
-        "booking": {
-            "id": booking_id,
-            "service_name": booking["service_name"],
-            "price": booking["price"],
-            "duration_min": booking["duration_min"],
-            "day_label": texts.format_day(local.date()),
-            "time": f"{local:%H:%M}",
-            "ics": booking_ics(booking),
-        },
-    })
+    return {
+        "id": booking["id"],
+        "service_name": booking["service_name"],
+        "price": booking["price"],
+        "duration_min": booking["duration_min"],
+        "day_label": texts.format_day(local.date()),
+        "time": f"{local:%H:%M}",
+        "ics": booking_ics(booking, db),
+    }
 
 
-def booking_ics(booking) -> dict:
-    """Полей для одиночного .ics на экране «Вы записаны!»: время в UTC из записи,
-    название/длительность — исторические снимки (SB-11). Сборка файла — на клиенте,
-    нового endpoint нет: чужие данные получить невозможно в принципе."""
+def booking_ics(booking, db: SalonDB | None = None) -> dict:
+    """Полей для одиночного .ics: время в UTC из записи, название/длительность —
+    исторические снимки (SB-11). UID стабилен для цепочки переносов (корень),
+    SEQUENCE растёт с каждым переносом — календарь обновляет то же событие."""
     start_utc = datetime.fromisoformat(booking["start_at"]).astimezone(timezone.utc)
     end_utc = datetime.fromisoformat(booking["end_at"]).astimezone(timezone.utc)
+    root_id, sequence = (booking["id"], 0)
+    if db is not None:
+        root_id, sequence = db.reschedule_root_and_count(booking["id"])
     return {
-        "uid": f"booking-{booking['id']}@salon-booking-bot",
+        "uid": f"booking-{root_id}@salon-booking-bot",
+        "sequence": sequence,
         "dtstamp": datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
         "dtstart": start_utc.strftime("%Y%m%dT%H%M%SZ"),
         "dtend": end_utc.strftime("%Y%m%dT%H%M%SZ"),
     }
+
+
+def _client_booking_payload(booking, db: SalonDB | None = None) -> dict:
+    local = local_time(booking["start_at"])
+    return {
+        "id": booking["id"],
+        "service_name": booking["service_name"],
+        "price": booking["price"],
+        "duration_min": booking["duration_min"],
+        "day_label": texts.format_day(local.date()),
+        "time": f"{local:%H:%M}",
+        "ics": booking_ics(booking, db),
+    }
+
+
+async def my_active_bookings(request: web.Request) -> web.Response:
+    """Активные записи текущего клиента — для входа в «Мою запись» из Mini App."""
+    db: SalonDB = request.app[DB_KEY]
+    user = request[TG_USER_KEY]
+    rows = db.conn.execute(
+        f"""
+        SELECT b.*, {BOOKING_SERVICE_SELECT}, c.tg_id
+        FROM bookings b JOIN clients c ON c.id = b.client_id
+        WHERE b.master_id = ? AND c.tg_id = ? AND b.status = 'active'
+        ORDER BY b.start_at
+        """,
+        (db.master_id, user["id"]),
+    ).fetchall()
+    return web.json_response({"bookings": [_client_booking_payload(row, db) for row in rows]})
+
+
+def _owned_active_booking(db: SalonDB, user_id: int, booking_id: int):
+    booking = db.get_booking(booking_id)
+    if not booking or booking["tg_id"] != user_id or booking["status"] != "active":
+        return None
+    return booking
+
+
+async def my_reschedule_info(request: web.Request) -> web.Response:
+    """Даты, доступные для переноса своей активной записи (историческая длительность)."""
+    db: SalonDB = request.app[DB_KEY]
+    user = request[TG_USER_KEY]
+    booking = _owned_active_booking(db, user["id"], _query_int(request, "booking_id"))
+    if not booking:
+        return web.json_response({"error": texts.BOOKING_NOT_FOUND}, status=404)
+    days = db.available_dates(
+        booking["service_id"], days=14,
+        duration_min=booking["duration_min"],
+        exclude_booking_id=booking["id"],
+        allow_inactive_service=True,
+    )
+    today = utc_now().astimezone(LOCAL_TZ).date()
+    return web.json_response({
+        "today": today.isoformat(),
+        "days": [{"date": day.isoformat(), "label": texts.format_day(day)} for day in days],
+    })
+
+
+async def my_reschedule_slots(request: web.Request) -> web.Response:
+    db: SalonDB = request.app[DB_KEY]
+    user = request[TG_USER_KEY]
+    booking = _owned_active_booking(db, user["id"], _query_int(request, "booking_id"))
+    if not booking:
+        return web.json_response({"error": texts.BOOKING_NOT_FOUND}, status=404)
+    try:
+        day = date.fromisoformat(request.query["date"])
+    except (KeyError, ValueError):
+        raise web.HTTPBadRequest(text="Некорректная дата")
+    slots = db.available_slots(
+        booking["service_id"], day,
+        duration_min=booking["duration_min"],
+        exclude_booking_id=booking["id"],
+        allow_inactive_service=True,
+    )
+    label = texts.format_day(day)
+    return web.json_response({
+        "label": label,
+        "slots": [
+            {"time": f"{local_time(slot.isoformat()):%H:%M}", "start": slot.isoformat(), "label": label}
+            for slot in slots
+        ],
+    })
+
+
+async def my_reschedule(request: web.Request) -> web.Response:
+    """Перенос своей записи из Mini App: те же правила, что в боте (SB-11, атомарно)."""
+    db: SalonDB = request.app[DB_KEY]
+    bot = request.app[BOT_KEY]
+    master_id = request.app[MASTER_ID_KEY]
+    user = request[TG_USER_KEY]
+    try:
+        data = await request.json()
+        booking_id = int(data["booking_id"])
+        start = datetime.fromisoformat(str(data["start"]))
+        if start.tzinfo is None:
+            raise ValueError("Время должно содержать часовой пояс")
+    except (ValueError, KeyError, TypeError):
+        return web.json_response({"error": "Некорректные данные переноса"}, status=400)
+    booking = _owned_active_booking(db, user["id"], booking_id)
+    if not booking:
+        return web.json_response({"error": texts.BOOKING_NOT_FOUND}, status=404)
+    try:
+        new_id = db.reschedule_booking(booking["id"], start)
+    except SlotUnavailable:
+        return web.json_response({"error": texts.SLOT_TAKEN, "code": "slot_taken"}, status=409)
+    except ValueError:
+        return web.json_response({"error": texts.BOOKING_NOT_FOUND}, status=400)
+    new_booking = db.get_booking(new_id)
+    try:
+        await bot.send_message(
+            new_booking["tg_id"], texts.confirmation(new_booking), reply_markup=booking_actions(new_id)
+        )
+    except Exception:
+        logging.exception("Не удалось отправить клиенту подтверждение переноса %s", new_id)
+    try:
+        await notify_master(bot, master_id, new_booking, "Запись перенесена")
+    except Exception:
+        logging.exception("Не удалось уведомить мастера о переносе %s", new_id)
+    from day_widget import safe_refresh_open_day
+
+    await safe_refresh_open_day(bot, db, master_id, local_time(booking["start_at"]).date())
+    await safe_refresh_open_day(bot, db, master_id, local_time(new_booking["start_at"]).date())
+    return web.json_response({"ok": True, "booking": booking_payload(new_booking, db)})
+
+
+def _master_active_booking(db: SalonDB, booking_id: int):
+    booking = db.get_booking(booking_id)
+    if not booking or booking["status"] != "active":
+        return None
+    return booking
+
+
+async def master_reschedule_info(request: web.Request) -> web.Response:
+    db: SalonDB = request.app[DB_KEY]
+    booking = _master_active_booking(db, _query_int(request, "booking_id"))
+    if not booking:
+        return web.json_response({"error": texts.BOOKING_NOT_FOUND}, status=404)
+    days = db.available_dates(
+        booking["service_id"], days=14,
+        duration_min=booking["duration_min"],
+        exclude_booking_id=booking["id"],
+        allow_inactive_service=True,
+    )
+    today = utc_now().astimezone(LOCAL_TZ).date()
+    return web.json_response({
+        "today": today.isoformat(),
+        "days": [{"date": day.isoformat(), "label": texts.format_day(day)} for day in days],
+    })
+
+
+async def master_reschedule_slots(request: web.Request) -> web.Response:
+    db: SalonDB = request.app[DB_KEY]
+    booking = _master_active_booking(db, _query_int(request, "booking_id"))
+    if not booking:
+        return web.json_response({"error": texts.BOOKING_NOT_FOUND}, status=404)
+    try:
+        day = date.fromisoformat(request.query["date"])
+    except (KeyError, ValueError):
+        raise web.HTTPBadRequest(text="Некорректная дата")
+    slots = db.available_slots(
+        booking["service_id"], day,
+        duration_min=booking["duration_min"],
+        exclude_booking_id=booking["id"],
+        allow_inactive_service=True,
+    )
+    label = texts.format_day(day)
+    return web.json_response({
+        "label": label,
+        "slots": [
+            {"time": f"{local_time(slot.isoformat()):%H:%M}", "start": slot.isoformat(), "label": label}
+            for slot in slots
+        ],
+    })
+
+
+async def master_reschedule(request: web.Request) -> web.Response:
+    """Перенос записи мастером из Mini App (паритет с Telegram-панелью)."""
+    db: SalonDB = request.app[DB_KEY]
+    bot = request.app[BOT_KEY]
+    master_id = request.app[MASTER_ID_KEY]
+    try:
+        data = await request.json()
+        booking_id = int(data["booking_id"])
+        start = datetime.fromisoformat(str(data["start"]))
+        if start.tzinfo is None:
+            raise ValueError("Время должно содержать часовой пояс")
+    except (ValueError, KeyError, TypeError):
+        return web.json_response({"error": "Некорректные данные переноса"}, status=400)
+    booking = _master_active_booking(db, booking_id)
+    if not booking:
+        return web.json_response({"error": texts.BOOKING_NOT_FOUND}, status=404)
+    try:
+        new_id = db.reschedule_booking(booking["id"], start)
+    except SlotUnavailable:
+        return web.json_response({"error": texts.SLOT_TAKEN, "code": "slot_taken"}, status=409)
+    except ValueError:
+        return web.json_response({"error": texts.BOOKING_NOT_FOUND}, status=400)
+    new_booking = db.get_booking(new_id)
+    notify_failed = False
+    if new_booking["tg_id"]:
+        try:
+            await bot.send_message(new_booking["tg_id"], texts.confirmation(new_booking))
+        except Exception:
+            notify_failed = True
+            logging.exception("Не удалось уведомить клиента о переносе %s", new_id)
+    from day_widget import safe_refresh_open_day
+
+    await safe_refresh_open_day(bot, db, master_id, local_time(booking["start_at"]).date())
+    await safe_refresh_open_day(bot, db, master_id, local_time(new_booking["start_at"]).date())
+    return web.json_response({"ok": True, "notification_failed": notify_failed, "booking": booking_payload(new_booking, db)})
+
+
+async def my_cancel(request: web.Request) -> web.Response:
+    """Отмена своей записи из Mini App с уведомлением мастера."""
+    db: SalonDB = request.app[DB_KEY]
+    bot = request.app[BOT_KEY]
+    master_id = request.app[MASTER_ID_KEY]
+    user = request[TG_USER_KEY]
+    try:
+        data = await request.json()
+        booking_id = int(data["booking_id"])
+    except (ValueError, KeyError, TypeError):
+        return web.json_response({"error": "Некорректный номер записи"}, status=400)
+    booking = _owned_active_booking(db, user["id"], booking_id)
+    if not booking:
+        return web.json_response({"error": texts.BOOKING_NOT_FOUND}, status=404)
+    try:
+        cancelled = db.cancel_booking(booking["id"])
+    except ValueError:
+        return web.json_response({"error": texts.BOOKING_NOT_FOUND}, status=404)
+    try:
+        await notify_master(bot, master_id, cancelled, "Запись отменена")
+    except Exception:
+        logging.exception("Не удалось уведомить мастера об отмене %s", booking_id)
+    try:
+        await bot.send_message(
+            user["id"], "Запись отменена. Записаться заново можно через /start."
+        )
+    except Exception:
+        logging.exception("Не удалось уведомить клиента об отмене %s", booking_id)
+    from day_widget import safe_refresh_open_day
+
+    await safe_refresh_open_day(bot, db, master_id, local_time(cancelled["start_at"]).date())
+    return web.json_response({"ok": True})
 
 
 def master_day_payload(db: SalonDB, day: date, now: datetime | None = None) -> dict:
@@ -1170,7 +1767,8 @@ async def healthz(request: web.Request) -> web.Response:
     но и без внутренностей: ни путей, ни SQL, ни traceback в ответе."""
     db: SalonDB = request.app[DB_KEY]
     try:
-        db.conn.execute("SELECT 1").fetchone()
+        # Читаем реальную таблицу: SELECT 1 не заметил бы потерю/повреждение файла БД.
+        db.conn.execute("SELECT 1 FROM masters LIMIT 1").fetchone()
     except Exception:
         logging.error("healthz: SQLite недоступна", exc_info=True)
         return web.json_response({"status": "error"}, status=503)
@@ -1185,6 +1783,7 @@ def create_app(bot, db: SalonDB, master_id: int, bot_token: str) -> web.Applicat
     app[BOT_TOKEN_KEY] = bot_token
     app.router.add_get("/", page)
     app.router.add_get("/healthz", healthz)
+    app.router.add_get("/privacy", privacy_page)
     app.router.add_get("/favicon.ico", favicon)
     app.router.add_get("/app", page)
     app.router.add_get("/app/master", page)
@@ -1193,7 +1792,15 @@ def create_app(bot, db: SalonDB, master_id: int, bot_token: str) -> web.Applicat
     app.router.add_get("/api/slots", slots_list)
     app.router.add_get("/api/invite", invite_info)
     app.router.add_post("/api/booking", booking_create)
+    app.router.add_get("/api/my/active", my_active_bookings)
+    app.router.add_get("/api/my/reschedule", my_reschedule_info)
+    app.router.add_get("/api/my/reschedule/slots", my_reschedule_slots)
+    app.router.add_post("/api/my/reschedule", my_reschedule)
+    app.router.add_post("/api/my/cancel", my_cancel)
     app.router.add_get("/api/day", day_view)
+    app.router.add_get("/api/day/reschedule", master_reschedule_info)
+    app.router.add_get("/api/day/reschedule/slots", master_reschedule_slots)
+    app.router.add_post("/api/day/reschedule", master_reschedule)
     app.router.add_post("/api/day/cancel", day_cancel)
     app.router.add_post("/api/day/booking", day_booking)
     app.router.add_post("/api/day/block", day_block)

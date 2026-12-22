@@ -19,10 +19,10 @@ _day_widgets = {}
 DAY_WIDGET_HTML = """<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>Расписание дня</title>
 <style>
-:root{color-scheme:light dark;--text:#573B47;--muted:#8B6A78;--accent:#B85C82;--pink:#F2C9D9;--card:#FFF5F9;--line:rgba(139,106,120,.18)}
-@media(prefers-color-scheme:dark){:root{--text:#F9EEF3;--muted:#D5B8C4;--accent:#E6A4BD;--pink:#714A5C;--card:#3C2B33}}
-body{margin:0;background:var(--tg-theme-bg-color,#FFF9FB)}main{position:relative;overflow:hidden;padding:16px;border-radius:22px;color:var(--text);background:linear-gradient(145deg,#F6DDE6,#FFF9FB);font-family:ui-rounded,system-ui,sans-serif;line-height:1.45}
-@media(prefers-color-scheme:dark){main{background:linear-gradient(145deg,#5A414D,var(--tg-theme-bg-color,#1F1B1E))}}
+:root{color-scheme:light dark;--text:#2C2420;--muted:#6F6157;--accent:#7A2E3F;--pink:#F1E4DE;--card:#FFFDF9;--line:rgba(44,36,32,.14)}
+@media(prefers-color-scheme:dark){:root{--text:#F0E7DD;--muted:#B4A397;--accent:#D8959F;--pink:#3D2C30;--card:#2B241F}}
+body{margin:0;background:var(--tg-theme-bg-color,#F6F1EA)}main{position:relative;overflow:hidden;padding:16px;border-radius:22px;color:var(--text);background:linear-gradient(145deg,#F1E4DE,#FFFDF9);font-family:ui-rounded,system-ui,sans-serif;line-height:1.45}
+@media(prefers-color-scheme:dark){main{background:linear-gradient(145deg,#3D2C30,var(--tg-theme-bg-color,#1F1A17))}}
 main::before,main::after{content:'';position:absolute;border-radius:50%;background:rgba(255,255,255,.28);pointer-events:none}main::before{width:120px;height:120px;right:-35px;top:-42px}main::after{width:140px;height:140px;left:-48px;bottom:-65px}main>*{position:relative;z-index:1}
 h1{font-size:18px;line-height:1.25;margin:0 0 4px}#summary{font-size:13px;color:var(--muted);margin:0 0 12px}#items{display:grid;gap:8px}
 .booking{display:grid;grid-template-columns:auto 1fr auto;gap:9px;align-items:center;width:100%;min-height:44px;box-sizing:border-box;padding:8px 12px;border:1px solid var(--line);border-radius:14px;background:var(--pink);color:var(--text);font:inherit;text-align:left;cursor:pointer}

@@ -223,6 +223,9 @@ def day_keyboard(db: SalonDB, day: date, page: int = 0, pages: int | None = None
                 web_app=WebAppInfo(url=f"{config.WEBAPP_PUBLIC_URL}/app/master?date={day.isoformat()}"),
             )
         ])
+    keyboard.inline_keyboard.append([
+        InlineKeyboardButton(text=texts.BACK_TO_PANEL, callback_data="panel")
+    ])
     chunks = _day_chunks(db, day)
     page = max(0, min(page, len(chunks) - 1))
     for booking in chunks[page]:

@@ -19,8 +19,8 @@ def booking_notice_html(booking, action: str, demo: bool) -> str:
     content = "".join(f"<p><strong>{html.escape(str(key))}</strong><br>{html.escape(str(value))}</p>" for key, value in fields.items())
     return (
         '<!doctype html><html lang="ru"><head><title>Новая запись</title><style>'
-        'body{margin:0}main{padding:16px;border-radius:22px;background:linear-gradient(145deg,#F6DDE6,#FFF9FB);color:#573B47;font-family:ui-rounded,system-ui,sans-serif;line-height:1.45}'
-        'p{margin:0 0 10px}p:last-child{margin:0}@media(prefers-color-scheme:dark){main{background:linear-gradient(145deg,#5A414D,#1F1B1E);color:#F9EEF3}}'
+        'body{margin:0}main{padding:16px;border-radius:22px;background:linear-gradient(145deg,#F1E4DE,#FFFDF9);color:#2C2420;font-family:ui-rounded,system-ui,sans-serif;line-height:1.45}'
+        'p{margin:0 0 10px}p:last-child{margin:0}@media(prefers-color-scheme:dark){main{background:linear-gradient(145deg,#3D2C30,#1F1A17);color:#F0E7DD}}'
         f'</style></head><body><main>{content}</main></body></html>'
     )
 

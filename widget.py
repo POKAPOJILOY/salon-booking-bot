@@ -62,10 +62,10 @@ class EditMessageWidgetData(TelegramMethod[bool]):
 WIDGET_HTML = """<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>Время для маникюра</title>
 <style>
-:root{color-scheme:light dark;--target:44px;--salon-text:#573B47;--salon-muted:#8B6A78;--salon-accent:#B85C82;--salon-chip:#F2C9D9;--salon-chip-text:#5B3445;--salon-selected:#A94C74;--salon-selected-text:#FFF}
-@media(prefers-color-scheme:dark){:root{--salon-text:#F9EEF3;--salon-muted:#D5B8C4;--salon-accent:#E6A4BD;--salon-chip:#714A5C;--salon-chip-text:#FCEBF2;--salon-selected:#D988A8;--salon-selected-text:#24151C}}
-body{margin:0;background:var(--tg-theme-bg-color,#FFF9FB)}main{position:relative;overflow:hidden;padding:16px;border-radius:22px;font-family:ui-rounded,system-ui,sans-serif;line-height:1.45;color:var(--salon-text);background:linear-gradient(145deg,#F6DDE6,#FFF9FB)}
-@media(prefers-color-scheme:dark){main{background:linear-gradient(145deg,#5A414D,var(--tg-theme-bg-color,#1F1B1E))}}
+:root{color-scheme:light dark;--target:44px;--salon-text:#2C2420;--salon-muted:#6F6157;--salon-accent:#7A2E3F;--salon-chip:#F1E4DE;--salon-chip-text:#2C2420;--salon-selected:#7A2E3F;--salon-selected-text:#FFFDF9}
+@media(prefers-color-scheme:dark){:root{--salon-text:#F0E7DD;--salon-muted:#B4A397;--salon-accent:#D8959F;--salon-chip:#3D2C30;--salon-chip-text:#F0E7DD;--salon-selected:#D8959F;--salon-selected-text:#2B161B}}
+body{margin:0;background:var(--tg-theme-bg-color,#F6F1EA)}main{position:relative;overflow:hidden;padding:16px;border-radius:22px;font-family:ui-rounded,system-ui,sans-serif;line-height:1.45;color:var(--salon-text);background:linear-gradient(145deg,#F1E4DE,#FFFDF9)}
+@media(prefers-color-scheme:dark){main{background:linear-gradient(145deg,#3D2C30,var(--tg-theme-bg-color,#1F1A17))}}
 main::before,main::after{content:'';position:absolute;border-radius:50%;background:rgba(255,255,255,.3);pointer-events:none}main::before{width:120px;height:120px;right:-35px;top:-42px}main::after{width:140px;height:140px;left:-48px;bottom:-65px}
 @media(prefers-color-scheme:dark){main::before,main::after{background:rgba(230,164,189,.1)}}main>*{position:relative;z-index:1}
 h1{font-size:19px;line-height:1.25;margin:0 0 7px}#title{font-size:14px;font-weight:600;margin:0 0 3px}#subtitle{font-size:13px;color:var(--salon-muted);margin:0 0 12px}

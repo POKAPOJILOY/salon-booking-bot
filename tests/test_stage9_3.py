@@ -295,15 +295,16 @@ async def test_rescheduled_booking_ics_has_new_time(env):
 
 
 @pytest.mark.asyncio
-async def test_invite_active_booking_has_duration_but_no_ics(env):
-    """Экран «у вас уже есть запись» — не успешное создание: .ics там не предлагается."""
+async def test_invite_active_booking_has_duration_and_ics_for_manage(env):
+    """Stage 10: экран «у вас уже есть запись» умеет управлять записью и
+    перекачивать актуальный .ics (тот же UID/SEQUENCE), поэтому ics там есть."""
     database, service_id, _, app = env
     from test_webapp import completed_visit
 
     done_id = completed_visit(database, service_id)
     client_id = database.upsert_client(CLIENT, "Анна", "+79990000000")
     slot = database.next_slots(service_id, limit=1)[0]
-    database.create_booking(client_id, service_id, local_time(slot.isoformat()))
+    booking_id = database.create_booking(client_id, service_id, local_time(slot.isoformat()))
     client = TestClient(TestServer(app))
     await client.start_server()
     response = await client.get(f"/api/invite?token={done_id}", headers=client_headers())
@@ -311,7 +312,9 @@ async def test_invite_active_booking_has_duration_but_no_ics(env):
     payload = await response.json()
     await client.close()
     assert payload["active_booking"]["duration_min"] == 60
-    assert "ics" not in payload["active_booking"]
+    assert payload["active_booking"]["id"] == booking_id
+    assert payload["active_booking"]["ics"]["uid"] == f"booking-{booking_id}@salon-booking-bot"
+    assert payload["active_booking"]["ics"]["sequence"] == 0
 
 
 @pytest.mark.asyncio

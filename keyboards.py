@@ -31,7 +31,7 @@ def master_reply_menu() -> ReplyKeyboardMarkup:
 
 
 def panel_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
+    rows = [
         [
             InlineKeyboardButton(text="Записи", callback_data="panel:bookings"),
             InlineKeyboardButton(text="Расписание", callback_data="panel:schedule"),
@@ -42,7 +42,13 @@ def panel_keyboard() -> InlineKeyboardMarkup:
         ],
         [InlineKeyboardButton(text="Новая запись", callback_data="panel:manual")],
         [InlineKeyboardButton(text="Настройки", callback_data="panel:settings")],
-    ])
+    ]
+    if config.WEBAPP_PUBLIC_URL:
+        rows.append([InlineKeyboardButton(
+            text="📱 Открыть приложение",
+            web_app=WebAppInfo(url=f"{config.WEBAPP_PUBLIC_URL}/app/master"),
+        )])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def client_reply_menu() -> ReplyKeyboardMarkup:

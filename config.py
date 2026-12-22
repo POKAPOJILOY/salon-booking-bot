@@ -19,3 +19,10 @@ MASTER_TAGLINE = os.getenv("MASTER_TAGLINE", "").strip()
 MASTER_PHOTO_URL = os.getenv("MASTER_PHOTO_URL", "").strip()
 if MASTER_PHOTO_URL and not MASTER_PHOTO_URL.startswith(("https://", "http://")):
     MASTER_PHOTO_URL = ""
+# Необязательные контакты мастера: показываются клиенту на экране успеха,
+# в подтверждении/напоминаниях и в политике конфиденциальности.
+MASTER_ADDRESS = os.getenv("MASTER_ADDRESS", "").strip()
+MASTER_MAP_URL = os.getenv("MASTER_MAP_URL", "").strip()
+if MASTER_MAP_URL and not MASTER_MAP_URL.startswith(("https://", "http://")):
+    MASTER_MAP_URL = ""
+MASTER_CONTACT = os.getenv("MASTER_CONTACT", "").strip()

@@ -368,6 +368,9 @@ def onboarding_done_screen(db: SalonDB) -> tuple[str, InlineKeyboardMarkup]:
     services_count = len(db.list_services())
     working = [row["weekday"] for row in db.get_schedules() if row["is_working"]]
     keyboard = InlineKeyboardMarkup(inline_keyboard=[])
+    keyboard.inline_keyboard.append([InlineKeyboardButton(
+        text=texts.ONBOARDING_COPY_LINK, callback_data="admin_link"
+    )])
     if config.WEBAPP_PUBLIC_URL:
         keyboard.inline_keyboard.append([InlineKeyboardButton(
             text=texts.ONBOARDING_OPEN_WEBAPP,
@@ -473,6 +476,9 @@ async def day_pick(callback: CallbackQuery, state: FSMContext) -> None:
         day = today + timedelta(days=offset)
         buttons.append((texts.format_day(day), f"admin_pick_day:{day.isoformat()}"))
     calendar_kb = inline_keyboard(buttons, columns=3)
+    calendar_kb.inline_keyboard.append([
+        InlineKeyboardButton(text=texts.BACK_TO_PANEL, callback_data="panel")
+    ])
     await edit_callback_message(callback, texts.ADMIN_BLOCK_DATE, calendar_kb)
     await callback.answer()
 
@@ -1472,6 +1478,7 @@ def conflict_screen(conflicts, page: int = 0) -> tuple[str, InlineKeyboardMarkup
         ])
     # «Сохранить снова» появляется на экране «конфликты устранены».
     rows.append([InlineKeyboardButton(text=texts.BACK_TO_WEEK, callback_data="panel:schedule")])
+    rows.append([InlineKeyboardButton(text=texts.BACK_TO_PANEL, callback_data="panel")])
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
 
