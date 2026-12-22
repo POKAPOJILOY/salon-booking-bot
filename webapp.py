@@ -136,8 +136,15 @@ background:var(--card);border:1.5px solid var(--line);font-size:14px;text-align:
 .mrow.blk{border-style:dashed;color:var(--err)}
 .mrow.plain{color:var(--muted)}
 .nav button.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
-.datepick{width:100%;min-height:var(--target);border-radius:12px;background:var(--card);border:1.5px solid var(--line);
-color:inherit;font:inherit;font-size:16px;padding:8px 12px;margin:0 0 10px}
+.calbtn{width:100%;min-height:var(--target);border-radius:12px;background:var(--card);border:1.5px solid var(--line);
+font-size:14px;font-weight:600;margin:0 0 10px;display:flex;align-items:center;justify-content:center;gap:8px}
+.calpop{background:var(--card);border:1.5px solid var(--line);border-radius:16px;padding:10px 10px 12px;margin:0 0 12px}
+.calhead{display:flex;align-items:center;justify-content:space-between;margin:0 0 6px;font-weight:600;font-size:14px}
+.calhead button{min-width:36px;min-height:36px;border-radius:10px;color:var(--accent);font-size:20px;font-weight:700}
+.calpop .cal{gap:4px;margin:0}
+.calpop .cell{aspect-ratio:1;border-radius:10px;background:transparent;border:1.5px solid transparent;font-size:13px;font-weight:600}
+.calpop .cell.today:not(.on){border-color:var(--accent)}
+.calpop .cal .cell.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
 .confirmbar{display:flex;gap:8px;margin:0 0 4px}
 .confirmbar .btn{width:auto;min-height:var(--target);padding:9px 16px;font-size:14px}
 .danger{background:var(--err);color:#fff}
@@ -738,11 +745,34 @@ async function cancelMyBooking(){
 }
 
 /* ---------- мастер ---------- */
-const M={date:params.get('date'),data:null,selected:null,confirmCancel:null,sheet:null,services:null,busy:false,warn:null};
+const M={date:params.get('date'),data:null,selected:null,confirmCancel:null,sheet:null,services:null,busy:false,warn:null,cal:null};
+const MONTHS_RU=['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
+function isoDay(y,m,day){return y+'-'+String(m+1).padStart(2,'0')+'-'+String(day).padStart(2,'0')}
+function masterCalendar(){
+ const c=M.cal,wrap=el('div','calpop');
+ const head=el('div','calhead');
+ const prev=el('button','','‹');prev.setAttribute('aria-label','Предыдущий месяц');
+ prev.onclick=()=>{c.m--;if(c.m<0){c.m=11;c.y--}renderMaster()};
+ const next=el('button','','›');next.setAttribute('aria-label','Следующий месяц');
+ next.onclick=()=>{c.m++;if(c.m>11){c.m=0;c.y++}renderMaster()};
+ head.appendChild(prev);head.appendChild(el('span','',MONTHS_RU[c.m]+' '+c.y));head.appendChild(next);wrap.appendChild(head);
+ const wd=el('div','wd');['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].forEach(x=>wd.appendChild(el('span','',x)));wrap.appendChild(wd);
+ const grid=el('div','cal');
+ const first=new Date(c.y,c.m,1),offset=(first.getDay()+6)%7,days=new Date(c.y,c.m+1,0).getDate();
+ for(let i=0;i<offset;i++)grid.appendChild(el('span','off'));
+ for(let day=1;day<=days;day++){
+  const iso=isoDay(c.y,c.m,day);
+  const btn=el('button','cell'+(iso===M.data.date?' on':'')+(iso===M.data.today?' today':''),String(day));
+  btn.onclick=()=>{M.cal=null;M.date=iso;loadDay()};
+  grid.appendChild(btn);
+ }
+ wrap.appendChild(grid);
+ return wrap;
+}
 async function loadDay(){
  try{
   M.data=await api('/api/day'+(M.date?'?date='+M.date:''));
-  M.date=M.data.date;M.selected=null;M.confirmCancel=null;M.sheet=null;M.warn=null;renderMaster();
+  M.date=M.data.date;M.selected=null;M.confirmCancel=null;M.sheet=null;M.warn=null;M.cal=null;renderMaster();
  }catch(e){loadError(e.message,loadDay)}
 }
 function renderMaster(){
@@ -757,10 +787,14 @@ function renderMaster(){
  const today=el('button','','Сегодня');today.onclick=()=>{M.date=null;loadDay()};
  const next=el('button','','Завтра →');next.onclick=()=>{M.date=d.next;loadDay()};
  nav.appendChild(prev);nav.appendChild(today);nav.appendChild(next);app.appendChild(nav);
- const pick=el('input');pick.type='date';pick.className='datepick';pick.value=d.date;
- pick.setAttribute('aria-label','Выбрать дату');
- pick.onchange=()=>{if(pick.value){M.date=pick.value;loadDay()}};
+ const pick=el('button','calbtn','📅 Выбрать дату');
+ pick.setAttribute('aria-expanded',M.cal?'true':'false');
+ pick.onclick=()=>{
+  if(M.cal){M.cal=null}else{const cur=new Date((M.data.date||M.date||new Date().toISOString().slice(0,10))+'T00:00:00');M.cal={y:cur.getFullYear(),m:cur.getMonth()}}
+  renderMaster();
+ };
  app.appendChild(pick);
+ if(M.cal)app.appendChild(masterCalendar());
  if(d.closed){
   const box=el('div','state');const ico=el('span','ico');ico.innerHTML=SVG.cal;box.appendChild(ico);
   box.appendChild(el('h2','','Выходной день'));app.appendChild(box);return;
@@ -1702,6 +1736,7 @@ def master_day_payload(db: SalonDB, day: date, now: datetime | None = None) -> d
         "revenue": f"Выручка по записи: {texts.money(sum(row['price'] for row in bookings))}",
         "closed": closed,
         "items": items,
+        "today": today.isoformat(),
         "prev": (day - timedelta(days=1)).isoformat(),
         "next": (day + timedelta(days=1)).isoformat(),
     }

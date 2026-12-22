@@ -167,9 +167,10 @@ def test_privacy_page_is_public_and_escaped(env, monkeypatch):
 
 def test_design_tokens_contrast_and_compact_page():
     assert "--muted:#6F6157" in APP_HTML
-    assert "pick.type='date'" in APP_HTML
-    assert "aria-label','Выбрать дату'" in APP_HTML
-    assert "pick.type='date'" in APP_HTML and "Выбрать дату" in APP_HTML
+    assert "📅 Выбрать дату" in APP_HTML
+    assert "function masterCalendar()" in APP_HTML
+    assert "calpop" in APP_HTML and "Предыдущий месяц" in APP_HTML and "Следующий месяц" in APP_HTML
+    assert "pick.type='date'" not in APP_HTML
     assert "--salon-accent:#7A2E3F" in WIDGET_HTML
     assert "--salon-muted:#6F6157" in WIDGET_HTML
     assert "#7A2E3F" in DAY_WIDGET_HTML and "#6F6157" in DAY_WIDGET_HTML
