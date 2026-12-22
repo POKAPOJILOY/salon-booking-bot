@@ -26,3 +26,5 @@ MASTER_MAP_URL = os.getenv("MASTER_MAP_URL", "").strip()
 if MASTER_MAP_URL and not MASTER_MAP_URL.startswith(("https://", "http://")):
     MASTER_MAP_URL = ""
 MASTER_CONTACT = os.getenv("MASTER_CONTACT", "").strip()
+# Как добраться: показывается только в Mini App (не в Telegram и не в .ics).
+MASTER_DIRECTIONS = os.getenv("MASTER_DIRECTIONS", "").strip()

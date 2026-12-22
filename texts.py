@@ -122,6 +122,7 @@ def client_card(booking) -> str:
     lines = [
         f"<b>{esc_short(booking['service_name'], 60)}</b>",
         f"{format_day_short(start.date())} · {start:%H:%M}–{end:%H:%M}",
+        f"Длительность: {booking['duration_min']} мин",
         f"{money(booking['price'])}",
     ]
     lines.extend(client_contact_lines_html())
@@ -177,6 +178,7 @@ def booking_card(booking) -> str:
         f"Услуга: {booking['service_name']}",
         f"Цена: {money(booking['price'])}",
         f"Когда: {format_day(start.date())} в {start:%H:%M}–{end:%H:%M}",
+        f"Длительность: {booking['duration_min']} мин",
         f"Имя: {booking['client_name']}",
         f"Телефон: {booking['phone']}",
     ]

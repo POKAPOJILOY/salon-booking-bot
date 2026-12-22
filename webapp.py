@@ -149,7 +149,7 @@ const initData=(new URLSearchParams(location.hash.slice(1))).get('tgWebAppData')
 const params=new URLSearchParams(location.search);
 const masterMode=location.pathname.indexOf('master')>-1;
 const money=n=>new Intl.NumberFormat('ru-RU').format(n)+' ₽';
-const MASTER={name:'__MASTER_NAME__',tagline:'__MASTER_TAGLINE__',photo:'__MASTER_PHOTO__',address:'__MASTER_ADDRESS__',mapUrl:'__MASTER_MAP_URL__',contact:'__MASTER_CONTACT__'};
+const MASTER={name:'__MASTER_NAME__',tagline:'__MASTER_TAGLINE__',photo:'__MASTER_PHOTO__',address:'__MASTER_ADDRESS__',mapUrl:'__MASTER_MAP_URL__',contact:'__MASTER_CONTACT__',directions:'__MASTER_DIRECTIONS__'};
 function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e}
 const SVG={
  back:'<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M10 3L5 8l5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -212,7 +212,7 @@ function ghostBtn(text,onclick){const b=el('button','btn btn-ghost',text);b.oncl
 function mark(){const m=el('span','mark');m.innerHTML=SVG.check;return m}
 
 /* ---------- клиент ---------- */
-const S={step:'service',invite:params.get('invite'),info:null,services:null,service:null,day:null,dayLabel:null,slot:null,booking:null,busy:false,cancelConfirm:false,cancelError:'',r:null};
+const S={step:'service',invite:params.get('invite'),info:null,services:null,service:null,day:null,dayLabel:null,slot:null,booking:null,busy:false,cancelConfirm:false,cancelError:'',r:null,activeList:[]};
 async function startClient(){
  try{
   if(S.invite){
@@ -227,7 +227,7 @@ async function startClient(){
    }
   }else{
    S.services=(await api('/api/services')).services;
-   try{const mine=await api('/api/my/active');S.active=(mine.bookings||[])[0]||null}catch(e){S.active=null}
+   try{const mine=await api('/api/my/active');S.activeList=mine.bookings||[]}catch(e){S.activeList=[]}
    S.step=S.services.length?'service':'noservices';
   }
   render();
@@ -239,17 +239,45 @@ async function startClient(){
 function render(){
  ({service:renderServices,pick:renderPick,date:renderDays,time:renderSlots,confirm:renderConfirm,
    windows:renderWindows,nowindows:renderNoWindows,noservices:renderNoServices,
-   success:renderSuccess,already:renderAlready,m_date:renderMyDates,m_time:renderMyTimes,
+   success:renderSuccess,already:renderAlready,active_list:renderActiveList,
+   m_date:renderMyDates,m_time:renderMyTimes,
    m_confirm:renderMyConfirm,m_done:renderMyDone,cancelled:renderCancelled}[S.step])();
+}
+function openActiveBooking(b){
+ S.booking=b;S.cancelConfirm=false;S.cancelError='';S.step='already';render();
+}
+function activeManageButton(){
+ const list=S.activeList||[];
+ if(!list.length)return null;
+ if(list.length===1){
+  const b=list[0];
+  return ghostBtn('📋 Моя запись: '+b.day_label+', '+b.time+(b.time_end?'–'+b.time_end:'')+' — управлять',()=>openActiveBooking(b));
+ }
+ return ghostBtn('📋 Мои записи ('+list.length+') — управлять',()=>{S.step='active_list';render()});
+}
+function renderActiveList(){
+ const list=S.activeList||[];
+ header('Мои записи','Активные записи','Выберите запись, чтобы перенести или отменить её.',()=>{
+  if(S.services&&S.services.length){S.step='service';render()}else{startClient()}
+ });
+ if(!list.length){app.appendChild(el('p','sub','Активных записей нет.'));return}
+ const wrap=el('div','list');
+ list.forEach(b=>{
+  const btn=el('button','opt');
+  const grow=el('div','grow');
+  grow.appendChild(el('p','name',b.service_name));
+  grow.appendChild(el('p','meta',b.day_label+' · '+b.time+(b.time_end?'–'+b.time_end:'')+' · '+b.duration_min+' мин'));
+  btn.appendChild(grow);
+  btn.appendChild(el('span','price',money(b.price)));
+  btn.onclick=()=>openActiveBooking(b);
+  wrap.appendChild(btn);
+ });
+ app.appendChild(wrap);
 }
 function renderServices(){
  header('Запись','Выберите услугу',MASTER.tagline?null:'Что делаем сегодня?');
- if(S.active){
-  const m=ghostBtn('📋 Моя запись: '+S.active.day_label+', '+S.active.time+' — управлять',()=>{
-   S.booking=S.active;S.cancelConfirm=false;S.cancelError='';S.step='already';render();
-  });
-  m.style.margin='0 0 12px';app.appendChild(m);
- }
+ const manage=activeManageButton();
+ if(manage){manage.style.margin='0 0 12px';app.appendChild(manage)}
  const list=el('div','list');
  S.services.forEach(s=>{
   const b=el('button','opt'+(S.service&&S.service.id===s.id?' on':''));
@@ -321,11 +349,8 @@ function renderNoServices(){
  box.appendChild(el('h2','','Пока нет доступных услуг'));
  box.appendChild(el('p','','Мастер обновит прайс — загляните позже.'));
  app.appendChild(box);
- if(S.active){
-  ctaZone(ghostBtn('📋 Моя запись: '+S.active.day_label+', '+S.active.time+' — управлять',()=>{
-   S.booking=S.active;S.cancelConfirm=false;S.cancelError='';S.step='already';render();
-  }));
- }
+ const manage=activeManageButton();
+ if(manage)ctaZone(manage);
 }
 function renderBadInvite(){
  app.innerHTML='';app.appendChild(masthead());
@@ -408,6 +433,7 @@ function renderConfirm(){
  row('Дата',S.dayLabel||'');
  row('Время',S.slot?S.slot.time:'');
  if(MASTER.address)row('Адрес',MASTER.address);
+ if(MASTER.directions)row('Как добраться',MASTER.directions);
  const total=el('div','row total');total.appendChild(el('span','k','Стоимость'));
  total.appendChild(el('span','v',money(S.service.price)));card.appendChild(total);
  app.appendChild(card);
@@ -459,6 +485,7 @@ function bookingCard(parent,b){
  if(b.duration_min!==undefined)row('Длительность',b.duration_min+' мин');
  if(b.price!==undefined)row('Стоимость',money(b.price));
  if(MASTER.address)row('Адрес',MASTER.address);
+ if(MASTER.directions)row('Как добраться',MASTER.directions);
  if(MASTER.contact)row('Связь',MASTER.contact);
  if(MASTER.mapUrl){
   const r=el('div','row');r.appendChild(el('span','k','Карта'));
@@ -509,7 +536,7 @@ function downloadIcs(){
   'DTEND:'+b.ics.dtend,
   'SUMMARY:'+icsEscape(b.service_name),
   'DESCRIPTION:'+icsEscape('Запись: '+b.service_name+', '+b.duration_min+' мин, '+money(b.price)),
-  ...(MASTER.address?['LOCATION:'+icsEscape(MASTER.address)]:[]),
+  ...(b.ics.location?['LOCATION:'+icsEscape(b.ics.location)]:[]),
   'END:VEVENT','END:VCALENDAR'
  ];
  const crlf=String.fromCharCode(13,10);
@@ -540,6 +567,11 @@ function renderSuccess(){
 }
 function renderAlready(){
  app.innerHTML='';app.appendChild(masthead());
+ if((S.activeList||[]).length>1&&S.booking&&S.booking.id){
+  const back=el('button','back');back.textContent='← Мои записи';
+  back.onclick=()=>{S.cancelConfirm=false;S.cancelError='';S.step='active_list';render()};
+  app.appendChild(back);
+ }
  const box=el('div','state');
  const ico=el('span','ico');ico.innerHTML=SVG.cal;box.appendChild(ico);
  box.appendChild(el('h2','','У вас уже есть запись'));
@@ -656,12 +688,15 @@ function renderMyConfirm(){
  cta.onclick=async()=>{
   if(r.busy)return;r.busy=true;cta.disabled=true;cta.textContent='Переносим…';err.textContent='';
   try{
+   const oldId=r.bookingId;
    const data=await api('/api/my/reschedule',{method:'POST',body:JSON.stringify({booking_id:r.bookingId,start:r.slot.start})});
+   const idx=(S.activeList||[]).findIndex(x=>x.id===oldId);
+   if(idx>=0)S.activeList[idx]=data.booking;else if(S.activeList)S.activeList.push(data.booking);
    S.booking=data.booking;S.r=null;S.cancelConfirm=false;S.cancelError='';S.step='m_done';render();
   }catch(e){
    r.busy=false;
    if(e.code==='slot_taken'){r.slot=null;r.slots=null;r.err=e.message;r.busy=false;S.step='m_time';render()}
-   else if(e.message.indexOf('не найдена')>=0){S.r=null;S.booking=null;S.active=null;S.step='service';startClient()}
+   else if(e.message.indexOf('не найдена')>=0){S.r=null;S.booking=null;S.activeList=[];startClient()}
    else{err.textContent=e.message;cta.disabled=false;cta.textContent='Подтвердить перенос'}
   }
  };
@@ -694,9 +729,11 @@ function renderCancelled(){
 }
 async function cancelMyBooking(){
  if(!S.booking||!S.booking.id)return;
+ const cancelledId=S.booking.id;
  try{
-  await api('/api/my/cancel',{method:'POST',body:JSON.stringify({booking_id:S.booking.id})});
-  S.booking=null;S.active=null;S.cancelConfirm=false;S.cancelError='';S.step='cancelled';render();
+  await api('/api/my/cancel',{method:'POST',body:JSON.stringify({booking_id:cancelledId})});
+  S.activeList=(S.activeList||[]).filter(x=>x.id!==cancelledId);
+  S.booking=null;S.cancelConfirm=false;S.cancelError='';S.step='cancelled';render();
  }catch(e){S.cancelConfirm=false;S.cancelError=e.message;render()}
 }
 
@@ -1110,6 +1147,7 @@ def render_page_html() -> str:
         .replace("'__MASTER_ADDRESS__'", js(config.MASTER_ADDRESS))
         .replace("'__MASTER_MAP_URL__'", js(config.MASTER_MAP_URL))
         .replace("'__MASTER_CONTACT__'", js(config.MASTER_CONTACT))
+        .replace("'__MASTER_DIRECTIONS__'", js(config.MASTER_DIRECTIONS))
     )
 
 
@@ -1332,6 +1370,7 @@ async def booking_create(request: web.Request) -> web.Response:
 
 def booking_payload(booking, db: SalonDB | None = None) -> dict:
     local = local_time(booking["start_at"])
+    end = local_time(booking["end_at"])
     return {
         "id": booking["id"],
         "service_name": booking["service_name"],
@@ -1339,8 +1378,16 @@ def booking_payload(booking, db: SalonDB | None = None) -> dict:
         "duration_min": booking["duration_min"],
         "day_label": texts.format_day(local.date()),
         "time": f"{local:%H:%M}",
+        "time_end": f"{end:%H:%M}",
         "ics": booking_ics(booking, db),
     }
+
+
+def ics_location(address: str = "", map_url: str = "") -> str:
+    """LOCATION для .ics: адрес и/или URL карты (без directions/contact).
+    Пустая строка — LOCATION в файл не добавляется."""
+    parts = [part.strip() for part in (address or "", map_url or "") if part and part.strip()]
+    return ", ".join(parts)
 
 
 def booking_ics(booking, db: SalonDB | None = None) -> dict:
@@ -1358,11 +1405,13 @@ def booking_ics(booking, db: SalonDB | None = None) -> dict:
         "dtstamp": datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
         "dtstart": start_utc.strftime("%Y%m%dT%H%M%SZ"),
         "dtend": end_utc.strftime("%Y%m%dT%H%M%SZ"),
+        "location": ics_location(config.MASTER_ADDRESS, config.MASTER_MAP_URL),
     }
 
 
 def _client_booking_payload(booking, db: SalonDB | None = None) -> dict:
     local = local_time(booking["start_at"])
+    end = local_time(booking["end_at"])
     return {
         "id": booking["id"],
         "service_name": booking["service_name"],
@@ -1370,6 +1419,7 @@ def _client_booking_payload(booking, db: SalonDB | None = None) -> dict:
         "duration_min": booking["duration_min"],
         "day_label": texts.format_day(local.date()),
         "time": f"{local:%H:%M}",
+        "time_end": f"{end:%H:%M}",
         "ics": booking_ics(booking, db),
     }
 
