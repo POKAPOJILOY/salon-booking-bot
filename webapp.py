@@ -443,6 +443,26 @@ function icsEscape(s){var bs=String.fromCharCode(92);return String(s)
  .replaceAll(',',bs+',')
  .replaceAll(String.fromCharCode(10),bs+'n')
  .replaceAll(String.fromCharCode(13),'')}
+/* Folding по RFC 5545: физические строки ≤75 октетов UTF-8, продолжение —
+   с одного пробела. Разрез только между символами (многобайтовый UTF-8 не
+   рвётся) и не между обратным слэшем и экранируемым символом: после
+   unfolding содержимое совпадает с исходным. */
+function foldIcs(line){
+ const enc=new TextEncoder();
+ if(enc.encode(line).length<=75)return[line];
+ const bs=String.fromCharCode(92);
+ const out=[];let cur='',curLen=0,limit=75;
+ for(const ch of line){
+  const n=enc.encode(ch).length;
+  if(curLen+n>limit){
+   if(cur.endsWith(bs)){cur=cur.slice(0,-1);out.push(cur);cur=bs+ch;curLen=1+n}
+   else{out.push(cur);cur=ch;curLen=n}
+   limit=74;
+  }else{cur+=ch;curLen+=n}
+ }
+ out.push(cur);
+ return out.map((l,i)=>i===0?l:' '+l);
+}
 /* Одиночное событие из данных свежесозданной записи (ics-поля посчитал сервер).
    Адреса в проекте нет — LOCATION не добавляем. */
 function downloadIcs(){
@@ -459,7 +479,8 @@ function downloadIcs(){
   'END:VEVENT','END:VCALENDAR'
  ];
  const crlf=String.fromCharCode(13,10);
- const blob=new Blob(['﻿'+lines.join(crlf)+crlf],{type:'text/calendar;charset=utf-8'});
+ const body=lines.flatMap(foldIcs).join(crlf)+crlf;
+ const blob=new Blob(['﻿'+body],{type:'text/calendar;charset=utf-8'});
  const url=URL.createObjectURL(blob);
  const a=document.createElement('a');
  a.href=url;
@@ -1144,6 +1165,18 @@ async def day_unblock(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+async def healthz(request: web.Request) -> web.Response:
+    """Техническая проверка доступности приложения и SQLite. Без авторизации,
+    но и без внутренностей: ни путей, ни SQL, ни traceback в ответе."""
+    db: SalonDB = request.app[DB_KEY]
+    try:
+        db.conn.execute("SELECT 1").fetchone()
+    except Exception:
+        logging.error("healthz: SQLite недоступна", exc_info=True)
+        return web.json_response({"status": "error"}, status=503)
+    return web.json_response({"status": "ok"})
+
+
 def create_app(bot, db: SalonDB, master_id: int, bot_token: str) -> web.Application:
     app = web.Application(middlewares=[auth_middleware])
     app[BOT_KEY] = bot
@@ -1151,6 +1184,7 @@ def create_app(bot, db: SalonDB, master_id: int, bot_token: str) -> web.Applicat
     app[MASTER_ID_KEY] = master_id
     app[BOT_TOKEN_KEY] = bot_token
     app.router.add_get("/", page)
+    app.router.add_get("/healthz", healthz)
     app.router.add_get("/favicon.ico", favicon)
     app.router.add_get("/app", page)
     app.router.add_get("/app/master", page)

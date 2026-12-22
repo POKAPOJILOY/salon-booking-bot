@@ -144,6 +144,15 @@ class SalonDB:
                 end_time TEXT NOT NULL,
                 reason TEXT
             );
+            -- Stage 9.4: явные связи переносов. Цепочка old→new считается одним
+            -- логическим визитом в statistics(); reinvited_from_id не перегружаем.
+            CREATE TABLE IF NOT EXISTS booking_reschedules (
+                old_booking_id INTEGER NOT NULL REFERENCES bookings(id),
+                new_booking_id INTEGER NOT NULL REFERENCES bookings(id),
+                rescheduled_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_reschedules_new
+                ON booking_reschedules(new_booking_id);
             """
         )
         self.conn.execute(
@@ -781,6 +790,12 @@ class SalonDB:
                 """,
                 (booking_id,),
             )
+            # Явная связь переноса в той же транзакции: при сбое не остаётся
+            # ни частичного переноса, ни частичной связи (Stage 9.4).
+            conn.execute(
+                "INSERT INTO booking_reschedules(old_booking_id, new_booking_id, rescheduled_at) VALUES (?, ?, ?)",
+                (booking_id, new_id, db_time(now or utc_now())),
+            )
             return new_id
 
     def due_reminders(self, kind: str, now: datetime) -> list[sqlite3.Row]:
@@ -931,26 +946,68 @@ class SalonDB:
         now = now or utc_now()
 
         def collect(since: datetime | None) -> dict[str, int]:
-            condition = "AND b.created_at >= ?" if since else ""
-            params = [self.master_id]
-            if since:
-                params.append(db_time(since))
             rows = self.conn.execute(
-                f"""
-                SELECT b.status, b.source, b.reminder24_sent, b.reminder1_sent,
+                """
+                SELECT b.id, b.status, b.source, b.created_at,
+                       b.reminder24_sent, b.reminder1_sent,
                        b.service_price_snapshot AS price
                 FROM bookings b
-                WHERE b.master_id = ? {condition}
+                WHERE b.master_id = ?
                 """,
-                params,
+                (self.master_id,),
             ).fetchall()
-            return {
-                "link": sum(row["status"] != "cancelled" and row["source"] == "link" for row in rows),
-                "manual": sum(row["status"] != "cancelled" and row["source"] == "manual" for row in rows),
-                "reinvite": sum(row["status"] != "cancelled" and row["source"] == "reinvite" for row in rows),
-                "cancelled": sum(row["status"] == "cancelled" for row in rows),
-                "reminders": sum(row["reminder24_sent"] + row["reminder1_sent"] for row in rows),
-                "revenue": sum(row["price"] for row in rows if row["status"] == "done"),
+            since_time = db_time(since) if since else None
+
+            def fresh(row) -> bool:
+                return since_time is None or row["created_at"] >= since_time
+
+            # Напоминания — факт отправленных сообщений по строкам: перенос
+            # перемещает флаги на новую запись и обнуляет старые (Stage 9.1),
+            # поэтому одно сообщение не считается дважды.
+            reminders = sum(
+                row["reminder24_sent"] + row["reminder1_sent"] for row in rows if fresh(row)
+            )
+            # Цепочка переносов — один логический визит (Stage 9.4): источник и
+            # created_at берём у первоначальной записи, статус и цену — у листа.
+            # Переносы без связи (до Stage 9.4) считаются отдельными строками,
+            # как раньше, — старые данные вручную не реконструируются.
+            links = self.conn.execute(
+                """
+                SELECT r.old_booking_id AS old_id, r.new_booking_id AS new_id
+                FROM booking_reschedules r
+                JOIN bookings b ON b.id = r.old_booking_id
+                WHERE b.master_id = ?
+                """,
+                (self.master_id,),
+            ).fetchall()
+            parent = {link["new_id"]: link["old_id"] for link in links}
+            child = {link["old_id"]: link["new_id"] for link in links}
+            by_id = {row["id"]: row for row in rows}
+
+            def walk(booking_id: int, mapping: dict) -> int:
+                while booking_id in mapping:
+                    booking_id = mapping[booking_id]
+                return booking_id
+
+            chains: dict[int, tuple] = {}
+            for row in rows:
+                root_id = walk(row["id"], parent)
+                if root_id in by_id:
+                    chains[root_id] = (by_id[root_id], by_id[walk(root_id, child)])
+
+            result = {
+                "link": 0, "manual": 0, "reinvite": 0,
+                "cancelled": 0, "reminders": reminders, "revenue": 0,
             }
+            for root, leaf in chains.values():
+                if not fresh(root):
+                    continue
+                if leaf["status"] == "cancelled":
+                    result["cancelled"] += 1
+                    continue
+                result[root["source"]] += 1
+                if leaf["status"] == "done":
+                    result["revenue"] += leaf["price"]
+            return result
 
         return {"all": collect(None), "last30": collect(now - timedelta(days=30))}

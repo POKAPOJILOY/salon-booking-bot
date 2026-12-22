@@ -154,6 +154,15 @@ def cleanup_demo_data(db: SalonDB) -> None:
         ids = [row["id"] for row in demo_client_ids]
         if ids:
             placeholders = ",".join("?" for _ in ids)
+            # Сначала связи переносов (FK), затем сами демо-записи.
+            conn.execute(
+                f"""
+                DELETE FROM booking_reschedules
+                WHERE old_booking_id IN (SELECT id FROM bookings WHERE master_id = ? AND client_id IN ({placeholders}))
+                   OR new_booking_id IN (SELECT id FROM bookings WHERE master_id = ? AND client_id IN ({placeholders}))
+                """,
+                (db.master_id, *ids, db.master_id, *ids),
+            )
             conn.execute(f"DELETE FROM bookings WHERE master_id = ? AND client_id IN ({placeholders})", (db.master_id, *ids))
             conn.execute(f"DELETE FROM clients WHERE master_id = ? AND id IN ({placeholders})", (db.master_id, *ids))
         conn.execute("DELETE FROM blocks WHERE master_id = ? AND reason LIKE 'ДЕМО%'", (db.master_id,))

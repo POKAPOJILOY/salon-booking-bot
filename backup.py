@@ -34,7 +34,7 @@ BACKUP_INTERVAL = timedelta(hours=24)
 BACKUP_KEEP = 10
 BACKUP_RETRY_AFTER = timedelta(minutes=15)
 
-MAIN_TABLES = ("masters", "services", "schedules", "clients", "bookings", "blocks")
+MAIN_TABLES = ("masters", "services", "schedules", "clients", "bookings", "blocks", "booking_reschedules")
 
 _NAME_RE = re.compile(r"^salon-(\d{8}T\d{6}Z)(?:-\d+)?\.db$")
 
