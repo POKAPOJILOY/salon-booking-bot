@@ -1093,8 +1093,23 @@ async def block_reason(message: Message, state: FSMContext, db: SalonDB, bot, ma
 
 # ---------------------------------------------------------------- услуги
 
+# Предел подписи кнопки в Telegram; полное название всегда видно в карточке
+# и на экране подтверждения удаления.
+SERVICE_BUTTON_NAME_MAX = 60
+
+
+def _service_id_from_callback(data: str) -> int | None:
+    parts = (data or "").split(":")
+    if len(parts) < 2:
+        return None
+    try:
+        return int(parts[1])
+    except ValueError:
+        return None
+
+
 def services_screen(db: SalonDB, page: int = 0) -> tuple[str, InlineKeyboardMarkup]:
-    rows = db.list_services(include_inactive=True)
+    rows = db.list_services()  # только активные: отключённые и удалённые скрыты
     pages = max(1, -(-len(rows) // LIST_PAGE_SIZE))
     page = max(0, min(page, pages - 1))
     chunk = rows[page * LIST_PAGE_SIZE:(page + 1) * LIST_PAGE_SIZE]
@@ -1105,9 +1120,7 @@ def services_screen(db: SalonDB, page: int = 0) -> tuple[str, InlineKeyboardMark
         text += f"\nСтраница {page + 1} из {pages}"
     buttons = []
     for service in chunk:
-        label = f"{texts.short(service['name'], 9)} · {texts.money(service['price'])}"
-        if not service["is_active"]:
-            label += " · выкл"
+        label = texts.short(service["name"], SERVICE_BUTTON_NAME_MAX)
         buttons.append((label, f"service_card:{service['id']}"))
     keyboard_rows: list[tuple[str, str]] = buttons
     keyboard = inline_keyboard(keyboard_rows)
@@ -1123,20 +1136,22 @@ def services_screen(db: SalonDB, page: int = 0) -> tuple[str, InlineKeyboardMark
 
 
 def service_card_screen(service) -> tuple[str, InlineKeyboardMarkup]:
-    toggle = (
-        ("Отключить", f"service_toggle:{service['id']}:False")
-        if service["is_active"]
-        else ("Включить", f"service_toggle:{service['id']}:True")
-    )
     keyboard = inline_keyboard([
         ("✏️ Название", f"service_edit:name:{service['id']}"),
         ("✏️ Цена", f"service_edit:price:{service['id']}"),
         ("✏️ Длительность", f"service_edit:duration_min:{service['id']}"),
-        toggle,
         ("Удалить", f"service_delete:{service['id']}"),
         (texts.BACK, "panel:services"),
     ])
     return texts.service_card(service), keyboard
+
+
+def service_delete_confirm_screen(service) -> tuple[str, InlineKeyboardMarkup]:
+    keyboard = inline_keyboard([
+        (texts.SERVICE_DELETE_CONFIRM_YES, f"service_delete_confirm:{service['id']}"),
+        (texts.SERVICE_DELETE_CANCEL, f"service_delete_cancel:{service['id']}"),
+    ])
+    return texts.service_delete_confirm(service), keyboard
 
 
 @router.callback_query(F.data.in_({"admin_services", "panel:services"}))
@@ -1150,15 +1165,20 @@ async def services(event, db: SalonDB) -> None:
 
 @router.callback_query(F.data.startswith("svc_page:"))
 async def services_page(callback: CallbackQuery, db: SalonDB) -> None:
-    text, markup = services_screen(db, page=int(callback.data.split(":")[1]))
+    try:
+        page = int(callback.data.split(":")[1])
+    except (ValueError, IndexError):
+        page = 0
+    text, markup = services_screen(db, page=page)
     await edit_callback_message(callback, text, markup)
     await callback.answer()
 
 
 @router.callback_query(F.data.startswith("service_card:"))
 async def service_card_open(callback: CallbackQuery, db: SalonDB) -> None:
-    service = db.get_service(int(callback.data.split(":")[1]))
-    if not service:
+    service_id = _service_id_from_callback(callback.data)
+    service = db.get_service(service_id) if service_id is not None else None
+    if not service or not service["is_active"]:
         await stale_screen(callback)
         return
     text, markup = service_card_screen(service)
@@ -1168,18 +1188,68 @@ async def service_card_open(callback: CallbackQuery, db: SalonDB) -> None:
 
 @router.callback_query(F.data.startswith("service_toggle:"))
 async def service_toggle(callback: CallbackQuery, db: SalonDB) -> None:
-    _, service_id, active = callback.data.split(":")
-    db.set_service_active(int(service_id), active == "True")
-    service = db.get_service(int(service_id))
-    text, markup = service_card_screen(service)
+    """Совместимость со старыми callback: в новом интерфейсе кнопки нет."""
+    try:
+        _, service_id, active = callback.data.split(":")
+        service_id_int = int(service_id)
+    except (ValueError, AttributeError):
+        await stale_screen(callback)
+        return
+    service = db.get_service(service_id_int)
+    if not service:
+        await stale_screen(callback)
+        return
+    db.set_service_active(service_id_int, active == "True")
+    service = db.get_service(service_id_int)
+    if service and service["is_active"]:
+        text, markup = service_card_screen(service)
+    else:
+        text, markup = services_screen(db)
     await edit_callback_message(callback, text, markup)
     await callback.answer()
 
 
 @router.callback_query(F.data.startswith("service_delete:"))
 async def service_delete(callback: CallbackQuery, db: SalonDB) -> None:
-    db.delete_service(int(callback.data.split(":")[1]))
+    """Старый callback удаления: только показывает подтверждение, ничего не меняет."""
+    service_id = _service_id_from_callback(callback.data)
+    service = db.get_service(service_id) if service_id is not None else None
+    if not service or not service["is_active"]:
+        text, markup = services_screen(db)
+        await edit_callback_message(callback, text, markup)
+        await callback.answer(texts.SERVICE_ALREADY_DELETED)
+        return
+    text, markup = service_delete_confirm_screen(service)
+    await edit_callback_message(callback, text, markup)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("service_delete_confirm:"))
+async def service_delete_confirm(callback: CallbackQuery, db: SalonDB) -> None:
+    """Подтверждение: мягкое удаление (is_active=False), строка и снимки сохраняются."""
+    service_id = _service_id_from_callback(callback.data)
+    service = db.get_service(service_id) if service_id is not None else None
+    if not service or not service["is_active"]:
+        text, markup = services_screen(db)
+        await edit_callback_message(callback, text, markup)
+        await callback.answer(texts.SERVICE_ALREADY_DELETED)
+        return
+    db.delete_service(service_id)
     text, markup = services_screen(db)
+    await edit_callback_message(callback, text, markup)
+    await callback.answer(texts.SERVICE_DELETED_TOAST)
+
+
+@router.callback_query(F.data.startswith("service_delete_cancel:"))
+async def service_delete_cancel(callback: CallbackQuery, db: SalonDB) -> None:
+    service_id = _service_id_from_callback(callback.data)
+    service = db.get_service(service_id) if service_id is not None else None
+    if not service or not service["is_active"]:
+        text, markup = services_screen(db)
+        await edit_callback_message(callback, text, markup)
+        await callback.answer()
+        return
+    text, markup = service_card_screen(service)
     await edit_callback_message(callback, text, markup)
     await callback.answer()
 
@@ -1208,8 +1278,11 @@ async def service_edit_start(callback: CallbackQuery, state: FSMContext, db: Sal
     if field not in SERVICE_EDIT_FIELDS:
         await callback.answer()
         return
-    service = db.get_service(int(service_id))
-    if not service:
+    try:
+        service = db.get_service(int(service_id))
+    except ValueError:
+        service = None
+    if not service or not service["is_active"]:
         await stale_screen(callback)
         return
     await state.set_data({"service_id": service["id"], "service_edit_field": field})
@@ -1226,8 +1299,9 @@ async def service_edit_start(callback: CallbackQuery, state: FSMContext, db: Sal
 async def service_edit_cancel(callback: CallbackQuery, state: FSMContext, db: SalonDB) -> None:
     """Отмена редактирования: чистый FSM и возврат в карточку той же услуги."""
     await state.clear()
-    service = db.get_service(int(callback.data.split(":")[1]))
-    if not service:
+    service_id = _service_id_from_callback(callback.data)
+    service = db.get_service(service_id) if service_id is not None else None
+    if not service or not service["is_active"]:
         text, markup = services_screen(db)
         await edit_callback_message(callback, text, markup)
         await callback.answer()
@@ -1270,7 +1344,7 @@ async def _service_edit_save(
         await message.answer(text, reply_markup=markup)
         return
     service = db.get_service(data["service_id"])
-    if not service:
+    if not service or not service["is_active"]:
         await state.clear()
         text, markup = services_screen(db)
         await message.answer(text, reply_markup=markup)

@@ -40,7 +40,7 @@ def test_week_starts_on_monday_with_all_dates():
 def test_week_range_in_caption():
     database = make_db()
     text = week_schedule_text(database, today=date(2026, 12, 24))
-    assert "Расписание" in text
+    assert "Рабочая неделя" in text
     assert "21–27 декабря" in text
     database.close()
 

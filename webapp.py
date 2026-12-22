@@ -126,6 +126,51 @@ border:2.5px solid var(--line);border-top-color:var(--accent);animation:rot 1s l
 .nav{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin:14px 0}
 .nav button{min-height:40px;border-radius:12px;background:var(--card);border:1.5px solid var(--line);
 font-size:13px;font-weight:600}
+.msum{display:grid;gap:2px;background:var(--card);border:1.5px solid var(--line);border-radius:16px;
+padding:12px 14px;margin:2px 0 0}
+.msumline{font-weight:600;font-size:14px}
+.msumrev{font-size:13px;color:var(--muted)}
+.msec{margin:18px 0 0}
+.msechead{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin:0 0 8px}
+.msechead h3{font-family:Georgia,"Times New Roman",serif;font-size:16px;font-weight:600;margin:0}
+.mcount{font-size:12px;color:var(--muted)}
+.mlist{display:grid;gap:10px}
+.bkcard{display:flex;align-items:center;gap:10px;width:100%;min-width:0;padding:12px;border-radius:16px;
+background:var(--card);border:1.5px solid var(--line);border-left:4px solid var(--accent);text-align:left}
+.bkcard.past{opacity:.58}
+.bkcard.open{background:var(--soft);border-color:var(--accent);border-left-color:var(--accent)}
+.bktime{display:flex;flex-direction:column;flex:none;min-width:54px;line-height:1.15}
+.bkstart{font-family:Georgia,serif;font-weight:700;font-size:16px;white-space:nowrap}
+.bkend{font-size:12px;color:var(--muted);white-space:nowrap;margin-top:2px}
+.bkmain{flex:1;min-width:0}
+.bkclient{font-weight:600;font-size:15px;overflow-wrap:anywhere}
+.bksvc{font-size:13px;color:var(--muted);overflow-wrap:anywhere;margin-top:1px}
+.bkmeta{margin-top:5px;display:flex;flex-wrap:wrap;gap:6px}
+.bktag{font-size:11px;color:var(--muted);background:var(--bg);border:1px solid var(--line);
+border-radius:999px;padding:1px 7px;white-space:nowrap}
+.bkside{display:flex;flex-direction:column;align-items:flex-end;gap:3px;flex:none}
+.bkprice{font-weight:700;font-size:14px;white-space:nowrap}
+.bkstate{font-size:11px;color:var(--muted)}
+.bkchev{color:var(--muted);font-size:18px;line-height:1}
+.freegrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.freecard{display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-height:54px;padding:9px 12px;
+border-radius:14px;background:var(--card);border:1.5px dashed var(--ok);text-align:left;min-width:0}
+.freetime{font-family:Georgia,serif;font-weight:700;font-size:15px;white-space:nowrap}
+.freehint{font-size:11px;color:var(--muted);line-height:1.25}
+.breakcard{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;
+border-radius:12px;background:var(--soft);border:1px dashed var(--line);color:var(--muted);font-size:13px}
+.breaklabel{font-weight:600}
+.breaktime{font-family:Georgia,serif;font-weight:600;white-space:nowrap}
+.blockcard{display:flex;align-items:center;gap:10px;width:100%;min-width:0;padding:11px 12px;
+border-radius:14px;background:var(--card);border:1.5px solid var(--err);border-left:4px solid var(--err);
+text-align:left}
+.blockcard.open{background:var(--soft)}
+.blockico{flex:none;width:28px;height:28px;border-radius:50%;border:1.5px solid var(--err);color:var(--err);
+display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700}
+.blockmain{flex:1;min-width:0}
+.blockreason{display:block;font-weight:600;font-size:14px;overflow-wrap:anywhere}
+.blockmeta{display:block;font-size:12px;color:var(--muted)}
+.blocktime{font-family:Georgia,serif;font-weight:700;font-size:13px;white-space:nowrap;color:var(--err)}
 .items{display:grid;gap:8px;margin-top:12px}
 .mrow{display:flex;align-items:center;gap:10px;min-height:var(--target);padding:10px 14px;border-radius:14px;
 background:var(--card);border:1.5px solid var(--line);font-size:14px;text-align:left;width:100%}
@@ -775,12 +820,19 @@ async function loadDay(){
   M.date=M.data.date;M.selected=null;M.confirmCancel=null;M.sheet=null;M.warn=null;M.cal=null;renderMaster();
  }catch(e){loadError(e.message,loadDay)}
 }
+function msection(title,count){
+ const sec=el('section','msec');
+ const head=el('div','msechead');
+ head.appendChild(el('h3','',title));
+ if(count!==undefined)head.appendChild(el('span','mcount',String(count)));
+ sec.appendChild(head);
+ return sec;
+}
 function renderMaster(){
  const d=M.data;
  app.innerHTML='';app.appendChild(masthead());
  app.appendChild(el('p','crumb','Рабочий день'));
  app.appendChild(el('h2','',d.title));
- app.appendChild(el('p','sub',d.summary));
  if(M.warn)app.appendChild(el('p','err',M.warn));
  const nav=el('div','nav');
  const prev=el('button','','← Вчера');prev.onclick=()=>{M.date=d.prev;loadDay()};
@@ -796,55 +848,95 @@ function renderMaster(){
  app.appendChild(pick);
  if(M.cal)app.appendChild(masterCalendar());
  if(d.closed){
+  app.style.paddingBottom='';
   const box=el('div','state');const ico=el('span','ico');ico.innerHTML=SVG.cal;box.appendChild(ico);
   box.appendChild(el('h2','','Выходной день'));app.appendChild(box);return;
  }
- const items=el('div','items');
- d.items.forEach(item=>{
-  if(item.type==='booking'){
-   const b=el('button','mrow'+(item.past?' past':''));
-   b.appendChild(el('span','t',item.start+'–'+item.end));
-   const grow=el('span','grow');
-   grow.appendChild(el('div','',item.client));
-   grow.appendChild(el('div','svc',item.service+' · '+item.duration_min+' мин'));
-   b.appendChild(grow);
-   b.appendChild(el('span','price',item.price));
+ const sum=el('div','msum');
+ sum.appendChild(el('div','msumline',d.summary));
+ sum.appendChild(el('div','msumrev',d.revenue));
+ app.appendChild(sum);
+ const bookings=d.items.filter(item=>item.type==='booking');
+ const frees=d.items.filter(item=>item.type==='free');
+ const breaks=d.items.filter(item=>item.type==='break');
+ const blocks=d.items.filter(item=>item.type==='block');
+ if(bookings.length){
+  const sec=msection('Записи',bookings.length);
+  const list=el('div','mlist');
+  bookings.forEach(item=>{
+   const open=M.selected==='b'+item.id;
+   const b=el('button','bkcard'+(item.past?' past':'')+(open?' open':''));
+   const time=el('div','bktime');
+   time.appendChild(el('span','bkstart',item.start));
+   time.appendChild(el('span','bkend','до '+item.end));
+   b.appendChild(time);
+   const main=el('div','bkmain');
+   main.appendChild(el('div','bkclient',item.client));
+   main.appendChild(el('div','bksvc',item.service));
+   const meta=el('div','bkmeta');
+   meta.appendChild(el('span','bktag',item.duration_min+' мин'));
+   main.appendChild(meta);
+   b.appendChild(main);
+   const side=el('div','bkside');
+   side.appendChild(el('span','bkprice',item.price));
+   side.appendChild(el('span',item.past?'bkstate':'bkchev',item.past?'прошла':'›'));
+   b.appendChild(side);
    b.onclick=()=>{M.sheet=null;M.confirmCancel=null;M.selected=M.selected==='b'+item.id?null:'b'+item.id;renderMaster()};
-   items.appendChild(b);
-   if(M.selected==='b'+item.id)items.appendChild(bookingDetail(item));
-   return;
-  }
-  if(item.type==='free'){
-   const b=el('button','mrow free');
-   b.appendChild(el('span','grow','Свободно '+item.start+'–'+item.end));
-   b.appendChild(el('span','svc','записать / блок'));
+   list.appendChild(b);
+   if(open)list.appendChild(bookingDetail(item));
+  });
+  sec.appendChild(list);app.appendChild(sec);
+ }
+ if(frees.length){
+  const sec=msection('Свободные окна',frees.length);
+  const grid=el('div','freegrid');
+  frees.forEach(item=>{
+   const b=el('button','freecard');
+   b.appendChild(el('span','freetime',item.start+'–'+item.end));
+   b.appendChild(el('span','freehint','Записать или заблокировать'));
    b.onclick=()=>{openSheet(item)};
-   items.appendChild(b);
-   return;
-  }
-  if(item.type==='block'){
-   const b=el('button','mrow blk');
-   b.appendChild(el('span','grow',item.reason+' '+item.start+'–'+item.end));
+   grid.appendChild(b);
+  });
+  sec.appendChild(grid);app.appendChild(sec);
+ }
+ if(breaks.length){
+  const sec=msection('Перерыв');
+  const list=el('div','mlist');
+  breaks.forEach(item=>{
+   const row=el('div','breakcard');
+   row.appendChild(el('span','breaklabel','Перерыв'));
+   row.appendChild(el('span','breaktime',item.start+'–'+item.end));
+   list.appendChild(row);
+  });
+  sec.appendChild(list);app.appendChild(sec);
+ }
+ if(blocks.length){
+  const sec=msection('Блокировки',blocks.length);
+  const list=el('div','mlist');
+  blocks.forEach(item=>{
+   const open=M.selected==='x'+item.id;
+   const b=el('button','blockcard'+(open?' open':''));
+   b.appendChild(el('span','blockico','!'));
+   const main=el('div','blockmain');
+   main.appendChild(el('span','blockreason',item.reason));
+   main.appendChild(el('span','blockmeta','Ручная блокировка'));
+   b.appendChild(main);
+   b.appendChild(el('span','blocktime',item.start+'–'+item.end));
    b.onclick=()=>{M.sheet=null;M.confirmCancel=null;M.selected=M.selected==='x'+item.id?null:'x'+item.id;renderMaster()};
-   items.appendChild(b);
-   if(M.selected==='x'+item.id){
+   list.appendChild(b);
+   if(open){
     const bar=el('div','confirmbar');
     const yes=el('button','btn danger','Удалить блок');
     yes.onclick=()=>unblock(item.id);
     const no=el('button','btn btn-ghost','Оставить');
     no.onclick=()=>{M.selected=null;renderMaster()};
-    bar.appendChild(yes);bar.appendChild(no);items.appendChild(bar);
+    bar.appendChild(yes);bar.appendChild(no);list.appendChild(bar);
    }
-   return;
-  }
-  const row=el('div','mrow plain');
-  row.textContent='Перерыв '+item.start+'–'+item.end;
-  items.appendChild(row);
- });
- if(!d.items.length)items.appendChild(el('p','sub','Записей нет — день свободен.'));
- app.appendChild(items);
+  });
+  sec.appendChild(list);app.appendChild(sec);
+ }
+ if(!d.items.length)app.appendChild(el('p','sub','Записей нет — день свободен.'));
  if(M.sheet)app.appendChild(sheetCard());
- app.appendChild(el('p','note',d.revenue));
  // При открытой форме глобальную кнопку скрываем: иначе sticky-зона перекрывает
  // карточку формы и появляются две конкурирующие primary-кнопки. Запас снизу
  // (с учётом safe-area) позволяет прокрутить последний элемент выше sticky-зоны.

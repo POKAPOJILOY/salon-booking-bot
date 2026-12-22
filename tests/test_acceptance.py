@@ -147,6 +147,8 @@ async def accept_services(db):
     await admin.service_toggle(callback(f"service_toggle:{service_id}:True"), db)
     assert db.get_service(service_id)["is_active"] == 1
     await admin.service_delete(callback(f"service_delete:{service_id}"), db)
+    assert db.get_service(service_id)["is_active"] == 1, "до подтверждения услуга не удаляется"
+    await admin.service_delete_confirm(callback(f"service_delete_confirm:{service_id}"), db)
     assert db.get_service(service_id)["is_active"] == 0
 
 

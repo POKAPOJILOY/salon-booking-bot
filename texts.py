@@ -211,6 +211,15 @@ def service_card(service) -> str:
     )
 
 
+def service_delete_confirm(service) -> str:
+    return (
+        f"Удалить услугу “{esc(service['name'])}”?\n\n"
+        "Она навсегда исчезнет из прайса и станет недоступна для новых записей. "
+        "Восстановить её через бота будет нельзя.\n\n"
+        "История и уже существующие записи сохранятся."
+    )
+
+
 def block_card(block) -> str:
     day = date.fromisoformat(block["date"])
     reason = block["reason"] or "Без причины"
@@ -273,6 +282,10 @@ ADMIN_MANUAL_CONFIRM = "Проверьте запись"
 ADMIN_MANUAL_CREATED = "Запись создана."
 MANUAL_TITLE = "Новая запись"
 ADMIN_SERVICE_DONE = "Услуга сохранена."
+SERVICE_DELETE_CONFIRM_YES = "Да, удалить навсегда"
+SERVICE_DELETE_CANCEL = "Отмена"
+SERVICE_DELETED_TOAST = "Услуга удалена из прайса"
+SERVICE_ALREADY_DELETED = "Услуга уже удалена из прайса"
 ADMIN_SCHEDULE_DAY = "Введите часы для {day}, например 10:00-19:00, или «выходной»." + MENU_CANCEL_HINT
 ADMIN_SCHEDULE_BREAK = "Введите общий перерыв, например 14:00-14:30, или «нет»." + MENU_CANCEL_HINT
 ADMIN_SCHEDULE_DONE = "Расписание сохранено."
@@ -378,7 +391,7 @@ NEXT_ADD_ANOTHER = "Ещё одна запись"
 NEXT_BLOCK = "Заблокировать время"
 NEXT_ALL_SERVICES = "Все услуги"
 NEXT_LINK = "Моя ссылка"
-NEXT_SCHEDULE = "Расписание"
+NEXT_SCHEDULE = "Рабочая неделя"
 NEXT_SETTINGS = "Настройки"
 NEXT_STATS = "Статистика"
 CANCEL_KEEP = "Оставить запись"
@@ -396,7 +409,7 @@ def done_text(action: str) -> str:
 
 
 DAY_NONWORKING = "Выходной, свободных окон нет"
-WEEK_SCHEDULE_TITLE = "Расписание"
+WEEK_SCHEDULE_TITLE = "Рабочая неделя"
 WEEK_SCHEDULE_HINT = "Выберите день, чтобы изменить часы или перерыв."
 WEEK_SCHEDULE_REPEAT = "Настройки повторяются каждую неделю"
 TODAY_MARK = "сегодня"
@@ -496,7 +509,7 @@ def onboarding_services(services) -> str:
                 f"• {esc(service['name'])} — {money(service['price'])}, "
                 f"{service['duration_min']} мин{mark}"
             )
-        lines += ["", "Добавьте ещё или включите нужные — и переходите дальше."]
+        lines += ["", "Добавьте нужные услуги — и переходите дальше."]
     else:
         lines.append("Услуг пока нет — добавьте первую.")
     return "\n".join(lines)

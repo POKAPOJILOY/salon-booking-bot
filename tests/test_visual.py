@@ -192,7 +192,7 @@ async def test_service_list_and_card(db):
         for row in query.message.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
         for b in row
     ]
-    assert f"service_toggle:{service_id}:False" in card_callbacks
+    assert f"service_toggle:{service_id}:False" not in card_callbacks
     assert f"service_delete:{service_id}" in card_callbacks
 
 
@@ -454,9 +454,11 @@ def test_long_service_buttons_keep_price_and_duration(db):
     database.add_service("Д" * 100, 1000000, 720)
     _, markup = admin.services_screen(database)
     labels = [b.text for row in markup.inline_keyboard for b in row]
-    extreme = next(label for label in labels if "1 000 000 ₽" in label)
-    assert "…" in extreme, "длинное название сокращается"
+    extreme = next(label for label in labels if label.startswith("Д"))
+    assert "…" in extreme, "длинное название сокращается разумно"
     assert "Д" * 100 not in extreme
+    assert len(extreme) > 20, "название читаемое, а не 9 символов"
+    assert all("1 000 000 ₽" not in label for label in labels), "цена — в карточке"
 
     _, markup = admin.manual_services_screen(database)
     labels = [b.text for row in markup.inline_keyboard for b in row]
@@ -468,10 +470,10 @@ def test_long_service_buttons_keep_price_and_duration(db):
     extreme = next(label for label in labels if "1 000 000 ₽" in label)
     assert "720 мин" in extreme and "…" in extreme
 
-    # Полное название остаётся в карточке услуги.
+    # Полное название, цена и длительность остаются в карточке услуги.
     service = next(s for s in database.list_services() if s["price"] == 1000000)
     card = texts.service_card(service)
-    assert "Д" * 100 in card
+    assert "Д" * 100 in card and "1 000 000 ₽" in card and "720 минут" in card
 
 
 def test_day_booking_buttons_use_short_name(db):

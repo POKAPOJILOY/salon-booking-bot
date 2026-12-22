@@ -363,6 +363,11 @@ async def test_add_toggle_delete_still_work(harness):
     await dp.feed_update(
         bot, click(f"service_delete:{service['id']}"), db=database, master_id=1
     )
+    assert database.get_service(service["id"])["is_active"] == 1, "сначала подтверждение"
+    assert "Удалить услугу" in last_edit(session).text
+    await dp.feed_update(
+        bot, click(f"service_delete_confirm:{service['id']}"), db=database, master_id=1
+    )
     assert database.get_service(service["id"])["is_active"] == 0, "мягкое удаление"
 
 

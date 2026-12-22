@@ -79,4 +79,4 @@ def test_day_navigation_and_week_schedule(db):
     assert f"admin_day:{(day + timedelta(days=1)).isoformat()}" in callbacks
     assert "admin_day_pick" in callbacks
     text = week_schedule_text(database)
-    assert "Расписание" in text
+    assert "Рабочая неделя" in text
