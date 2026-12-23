@@ -1188,7 +1188,12 @@ async def service_card_open(callback: CallbackQuery, db: SalonDB) -> None:
 
 @router.callback_query(F.data.startswith("service_toggle:"))
 async def service_toggle(callback: CallbackQuery, db: SalonDB) -> None:
-    """Совместимость со старыми callback: в новом интерфейсе кнопки нет."""
+    """Совместимость со старыми callback: в новом интерфейсе кнопки нет.
+
+    Прямого изменения активности здесь нет: False для активной услуги лишь
+    открывает подтверждение удаления, True для удалённой ничего не восстанавливает.
+    Фактически удаляет только service_delete_confirm.
+    """
     try:
         _, service_id, active = callback.data.split(":")
         service_id_int = int(service_id)
@@ -1199,14 +1204,23 @@ async def service_toggle(callback: CallbackQuery, db: SalonDB) -> None:
     if not service:
         await stale_screen(callback)
         return
-    db.set_service_active(service_id_int, active == "True")
-    service = db.get_service(service_id_int)
-    if service and service["is_active"]:
-        text, markup = service_card_screen(service)
-    else:
+    if not service["is_active"]:
         text, markup = services_screen(db)
-    await edit_callback_message(callback, text, markup)
-    await callback.answer()
+        await edit_callback_message(callback, text, markup)
+        await callback.answer(texts.SERVICE_ALREADY_DELETED)
+        return
+    if active == "False":
+        text, markup = service_delete_confirm_screen(service)
+        await edit_callback_message(callback, text, markup)
+        await callback.answer()
+        return
+    if active == "True":
+        # Услуга уже активна: старое «Включить» ничего не меняет.
+        text, markup = service_card_screen(service)
+        await edit_callback_message(callback, text, markup)
+        await callback.answer()
+        return
+    await stale_screen(callback)
 
 
 @router.callback_query(F.data.startswith("service_delete:"))

@@ -162,6 +162,12 @@ async def test_legacy_callbacks_still_work(db):
 
     query = callback(f"service_toggle:{service_id}:False")
     await admin.service_toggle(query, database)
+    assert database.get_service(service_id)["is_active"] == 1
+    assert "Удалить услугу" in query.message.edit_text.await_args.args[0]
+    await admin.service_delete_confirm(callback(f"service_delete_confirm:{service_id}"), database)
+    assert database.get_service(service_id)["is_active"] == 0
+    query = callback(f"service_toggle:{service_id}:True")
+    await admin.service_toggle(query, database)
     assert database.get_service(service_id)["is_active"] == 0
 
 

@@ -210,17 +210,21 @@ async def test_reschedule_within_24h_skips_reminder24(db):
 async def test_multiple_reschedules_keep_flags_no_duplicates(db):
     database, service_id = db
     bot = FakeBot()
-    start = snap(utc_now() + timedelta(hours=30))
+    # Одна зафиксированная базовая точка на безопасном локальном полудне
+    # (не около полуночи, чтобы snap() не сдвигал визит на предыдущий день).
+    base_day = (utc_now().astimezone(LOCAL_TZ) + timedelta(days=3)).date()
+    base = datetime.combine(base_day, time_type(12, 0), tzinfo=LOCAL_TZ)
+    start = snap(base + timedelta(hours=30))
     booking_id = make_booking(database, service_id, start)
     await process_pending(bot, database, 1, now=start - timedelta(hours=23))
     assert r24_count(bot) == 1
-    second = database.reschedule_booking(booking_id, snap(utc_now() + timedelta(hours=34)))
-    third = database.reschedule_booking(second, snap(utc_now() + timedelta(hours=40)))
+    second = database.reschedule_booking(booking_id, snap(base + timedelta(hours=34)))
+    third = database.reschedule_booking(second, snap(base + timedelta(hours=40)))
     leaf = database.get_booking(third)
     assert leaf["reminder24_sent"] == 1 and leaf["reminder1_sent"] == 0
-    await process_pending(bot, database, 1, now=utc_now() + timedelta(hours=17))
+    await process_pending(bot, database, 1, now=base + timedelta(hours=17))
     assert r24_count(bot) == 1
-    await process_pending(bot, database, 1, now=utc_now() + timedelta(hours=39, minutes=30))
+    await process_pending(bot, database, 1, now=base + timedelta(hours=39, minutes=30))
     assert r1_count(bot) == 1
     assert r24_count(bot) == 1
 

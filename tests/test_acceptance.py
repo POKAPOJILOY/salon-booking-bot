@@ -142,14 +142,15 @@ async def accept_services(db):
     await admin.service_price(message("2500"), fsm)
     await admin.service_duration(message("90"), fsm, db)
     service_id = db.list_services()[-1]["id"]
-    await admin.service_toggle(callback(f"service_toggle:{service_id}:False"), db)
-    assert db.get_service(service_id)["is_active"] == 0
-    await admin.service_toggle(callback(f"service_toggle:{service_id}:True"), db)
-    assert db.get_service(service_id)["is_active"] == 1
-    await admin.service_delete(callback(f"service_delete:{service_id}"), db)
-    assert db.get_service(service_id)["is_active"] == 1, "до подтверждения услуга не удаляется"
+    toggle_off = callback(f"service_toggle:{service_id}:False")
+    await admin.service_toggle(toggle_off, db)
+    assert db.get_service(service_id)["is_active"] == 1, "старый False не отключает сразу"
+    assert "Удалить услугу" in toggle_off.message.edit_text.await_args.args[0]
     await admin.service_delete_confirm(callback(f"service_delete_confirm:{service_id}"), db)
     assert db.get_service(service_id)["is_active"] == 0
+    toggle_on = callback(f"service_toggle:{service_id}:True")
+    await admin.service_toggle(toggle_on, db)
+    assert db.get_service(service_id)["is_active"] == 0, "старый True не восстанавливает"
 
 
 async def accept_schedule(db):

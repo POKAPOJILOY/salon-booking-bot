@@ -355,7 +355,8 @@ async def test_add_toggle_delete_still_work(harness):
     await dp.feed_update(
         bot, click(f"service_toggle:{service['id']}:False"), db=database, master_id=1
     )
-    assert database.get_service(service["id"])["is_active"] == 0
+    assert database.get_service(service["id"])["is_active"] == 1, "только подтверждение удаляет"
+    assert "Удалить услугу" in last_edit(session).text
     await dp.feed_update(
         bot, click(f"service_toggle:{service['id']}:True"), db=database, master_id=1
     )
@@ -369,6 +370,10 @@ async def test_add_toggle_delete_still_work(harness):
         bot, click(f"service_delete_confirm:{service['id']}"), db=database, master_id=1
     )
     assert database.get_service(service["id"])["is_active"] == 0, "мягкое удаление"
+    await dp.feed_update(
+        bot, click(f"service_toggle:{service['id']}:True"), db=database, master_id=1
+    )
+    assert database.get_service(service["id"])["is_active"] == 0, "старый True не восстанавливает"
 
 
 def test_update_service_whitelist():
