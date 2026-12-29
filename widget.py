@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 from datetime import datetime
@@ -9,7 +10,7 @@ from aiogram.types import InlineKeyboardMarkup, Message
 import config
 import texts
 from config import WIDGETS_ENABLED
-from database import SalonDB, SlotUnavailable, local_time
+from database import SalonDB, SlotUnavailable, local_time, service_quote
 from keyboards import booking_actions, reinvite_fallback, reinvite_keyboard
 from notifications import notify_master
 
@@ -93,11 +94,11 @@ function render(data){
   let item=document.createElement('li'),button=document.createElement('button');button.type='button';button.textContent=slot.t;button.setAttribute('data-slot',slot.s);buttons.push(button);
   button.addEventListener('click',()=>{
    buttons.forEach(b=>b.disabled=true);button.classList.add('selected');button.setAttribute('aria-pressed','true');status.textContent='Проверяем…';
-   W.request('book:'+data.o+':'+slot.s).then(answer=>{
+   W.request('book:'+data.o+':'+data.q+':'+slot.s).then(answer=>{
     let result={};try{result=JSON.parse(answer.result||'{}')}catch(e){}
     if(result.status==='booked'){showSuccess(result.label||slot.d+', '+slot.t);return}
     if(result.status==='exists'){status.textContent='У вас уже есть активная запись.';return}
-    status.textContent=result.status==='stale'?'Это время только что заняли, выберите другое':'Не удалось записаться. Попробуйте ещё раз.';
+    status.textContent=result.status==='stale'?'Время или условия изменились, проверьте снова':'Не удалось записаться. Попробуйте ещё раз.';
     button.classList.remove('selected');button.removeAttribute('aria-pressed');buttons.forEach(b=>b.disabled=false);
    },error=>{status.textContent='Ошибка: '+error.code;button.classList.remove('selected');button.removeAttribute('aria-pressed');buttons.forEach(b=>b.disabled=false)});
   });item.appendChild(button);list.appendChild(item);
@@ -117,20 +118,34 @@ W.onEvent('chatDataChanged',draw);draw();W.ready();
 </script></body></html>"""
 
 
-def widget_header(booking) -> dict:
+def offered_service(db: SalonDB, booking):
+    return db.get_service(booking["service_id"])
+
+
+def quote_token(service) -> str:
+    payload = json.dumps(service_quote(service), ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()[:16]
+
+
+def widget_header(booking, service=None) -> dict:
+    name = service["name"] if service else booking["service_name"]
+    price = service["price"] if service else booking["price"]
+    duration = service["duration_min"] if service else booking["duration_min"]
     return {
         "headline": texts.WIDGET_HEADLINE,
-        "title": f"{booking['service_name']} · {texts.money(booking['price'])}",
+        "title": f"{name} · {texts.money(price)} · {duration} мин",
         "subtitle": texts.WIDGET_SUBTITLE,
     }
 
 
 def widget_state(db: SalonDB, booking, notice: str = "") -> str:
+    service = offered_service(db, booking)
     slots = db.next_slots(booking["service_id"], limit=7, days=14)
     return json.dumps(
         {
             "o": booking["id"],
-            **widget_header(booking),
+            "q": quote_token(service) if service else "",
+            **widget_header(booking, service),
             "slots": [
                 {
                     "d": texts.format_day(local_time(slot.isoformat()).date()),
@@ -157,10 +172,11 @@ async def send_reinvite_message(bot, db: SalonDB, booking) -> bool:
         # Активных услуг нет — не обещаем запись. Приглашение не помечается
         # отправленным и уйдёт, когда мастер снова включит услуги.
         return False
-    if booking["is_active"]:
+    service = offered_service(db, booking)
+    if service and service["is_active"]:
         caption = (
-            f"{texts.WIDGET_HEADLINE}\n{booking['service_name']} · "
-            f"{texts.money(booking['price'])} — выберите удобное время"
+            f"{texts.WIDGET_HEADLINE}\n{service['name']} · "
+            f"{texts.money(service['price'])} — выберите удобное время"
         )
     else:
         caption = texts.reinvite_service_offline(booking["service_name"])
@@ -172,7 +188,7 @@ async def send_reinvite_message(bot, db: SalonDB, booking) -> bool:
         if booking["demo_mode"]:
             await bot.send_message(booking["tg_id"], texts.DEMO_CLIENT_RETURN)
         return True
-    if WIDGETS_ENABLED and booking["is_active"] and db.next_slots(booking["service_id"], limit=1, days=14):
+    if WIDGETS_ENABLED and service and service["is_active"] and db.next_slots(booking["service_id"], limit=1, days=14):
         try:
             await bot(SendWidget(
                 chat_id=booking["tg_id"],
@@ -207,13 +223,22 @@ async def handle_widget_update(update, bot, db: SalonDB, master_id: int):
             data=json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
         ))
 
+    # Виджеты доступны только в личном чате с самим пользователем.
+    sender = query.get("from", {}).get("id")
+    if not sender or query.get("chat", {}).get("id") != sender:
+        await answer("invalid")
+        return True
+    if config.DEMO_ENABLED and sender != master_id:
+        await answer("invalid")
+        return True
+
     if query["data"].startswith("open:"):
         from day_widget import handle_day_open
 
         return await handle_day_open(query, bot, db, master_id, answer)
 
     try:
-        action, old_id, start_text = query["data"].split(":", 2)
+        action, old_id, shown_quote, start_text = query["data"].split(":", 3)
         old = db.get_booking(int(old_id))
         if (
             action != "book" or not old or old["status"] != "done"
@@ -224,6 +249,14 @@ async def handle_widget_update(update, bot, db: SalonDB, master_id: int):
         active = db.active_booking_for_client(old["client_id"])
         if active:
             await answer("exists")
+            return True
+        service = offered_service(db, old)
+        if not service or shown_quote != quote_token(service):
+            refreshed = widget_state(db, old, "Условия изменились. Проверьте стоимость и время заново.")
+            await bot(EditMessageWidgetData(
+                chat_id=query["chat"]["id"], message_id=query["message_id"], chat_data=refreshed
+            ))
+            await answer("stale")
             return True
         start = datetime.fromisoformat(start_text)
         if start not in db.next_slots(old["service_id"], limit=7, days=14):
@@ -238,8 +271,9 @@ async def handle_widget_update(update, bot, db: SalonDB, master_id: int):
             return True
         booking_id = db.create_booking(
             old["client_id"], old["service_id"], start,
-            source="reinvite", reinvited_from_id=old["id"],
+            source="reinvite", reinvited_from_id=old["id"], expected_quote=service_quote(service),
         )
+        booking = db.get_booking(booking_id)
         local = local_time(start.isoformat())
         label = f"{texts.format_day(local.date())}, {local:%H:%M}"
         await answer("booked", label)
@@ -248,7 +282,7 @@ async def handle_widget_update(update, bot, db: SalonDB, master_id: int):
                 chat_id=query["chat"]["id"], message_id=query["message_id"],
                 chat_data=json.dumps({
                     "o": old["id"], "success": label,
-                    "service": old["service_name"], "price": old["price"],
+                    "service": booking["service_name"], "price": booking["price"],
                 }, ensure_ascii=False, separators=(",", ":")),
             ))
         except Exception:

@@ -9,10 +9,20 @@ from config import DB_PATH, MASTER_ID, TZ
 LOCAL_TZ = TZ
 UTC = timezone.utc
 INVITE_AFTER_DAYS = 21
+CLIENT_BOOKING_DAYS = 21
 
 
 class SlotUnavailable(ValueError):
     pass
+
+
+class QuoteChanged(ValueError):
+    pass
+
+
+def service_quote(service) -> list:
+    """Точные условия новой записи, не снимок старого визита."""
+    return [service["name"], service["price"], service["duration_min"]]
 
 
 # Единые границы параметров услуги: используются Telegram-меню, Mini App и БД.
@@ -34,6 +44,11 @@ def validate_service_params(name: str, price: int, duration_min: int) -> None:
 
 def utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def client_day_allowed(day: date) -> bool:
+    today = utc_now().astimezone(LOCAL_TZ).date()
+    return today <= day < today + timedelta(days=CLIENT_BOOKING_DAYS)
 
 
 def to_utc(value: datetime) -> datetime:
@@ -153,6 +168,13 @@ class SalonDB:
             );
             CREATE INDEX IF NOT EXISTS idx_reschedules_new
                 ON booking_reschedules(new_booking_id);
+            -- Метки создаются только вместе с явными демо-данными.
+            CREATE TABLE IF NOT EXISTS demo_entities (
+                master_id INTEGER NOT NULL REFERENCES masters(tg_id),
+                kind TEXT NOT NULL CHECK(kind IN ('client', 'service', 'block')),
+                entity_id INTEGER NOT NULL,
+                PRIMARY KEY(master_id, kind, entity_id)
+            );
             """
         )
         self.conn.execute(
@@ -224,13 +246,29 @@ class SalonDB:
                 (*values.values(), self.master_id),
             )
 
-    def add_service(self, name: str, price: int, duration_min: int) -> int:
+    def _mark_demo(self, conn, kind: str, entity_id: int) -> None:
+        conn.execute(
+            "INSERT INTO demo_entities(master_id, kind, entity_id) VALUES (?, ?, ?)",
+            (self.master_id, kind, entity_id),
+        )
+
+    def demo_has_real_clients(self) -> bool:
+        return bool(self.conn.execute(
+            """SELECT 1 FROM clients c WHERE c.master_id = ? AND NOT EXISTS (
+                 SELECT 1 FROM demo_entities d WHERE d.master_id = c.master_id
+                 AND d.kind = 'client' AND d.entity_id = c.id) LIMIT 1""",
+            (self.master_id,),
+        ).fetchone())
+
+    def add_service(self, name: str, price: int, duration_min: int, *, demo: bool = False) -> int:
         validate_service_params(name, price, duration_min)
         with self.transaction() as conn:
             cursor = conn.execute(
                 "INSERT INTO services(master_id, name, price, duration_min) VALUES (?, ?, ?, ?)",
                 (self.master_id, name.strip(), price, duration_min),
             )
+            if demo:
+                self._mark_demo(conn, "service", cursor.lastrowid)
             return cursor.lastrowid
 
     def get_service(self, service_id: int) -> sqlite3.Row | None:
@@ -342,7 +380,7 @@ class SalonDB:
                 conflicts.append(row)
         return conflicts
 
-    def add_block(self, day: date, start_time: str, end_time: str, reason: str | None = None) -> int:
+    def add_block(self, day: date, start_time: str, end_time: str, reason: str | None = None, *, demo: bool = False) -> int:
         start = time.fromisoformat(start_time)
         end = time.fromisoformat(end_time)
         if start >= end:
@@ -374,6 +412,8 @@ class SalonDB:
                 "INSERT INTO blocks(master_id, date, start_time, end_time, reason) VALUES (?, ?, ?, ?, ?)",
                 (self.master_id, day.isoformat(), start_time, end_time, reason or None),
             )
+            if demo:
+                self._mark_demo(conn, "block", cursor.lastrowid)
             return cursor.lastrowid
 
     def get_block(self, block_id: int) -> sqlite3.Row | None:
@@ -421,12 +461,16 @@ class SalonDB:
             )
             return cursor.lastrowid
 
-    def create_client(self, tg_id: int | None, name: str, phone: str) -> int:
+    def create_client(self, tg_id: int | None, name: str, phone: str, *, demo: bool = False) -> int:
+        if demo and tg_id != self.master_id:
+            raise ValueError("Демо разрешено только для аккаунта мастера")
         with self.transaction() as conn:
             cursor = conn.execute(
                 "INSERT INTO clients(master_id, tg_id, name, phone, created_at) VALUES (?, ?, ?, ?, ?)",
                 (self.master_id, tg_id, name.strip(), phone.strip(), db_time(utc_now())),
             )
+            if demo:
+                self._mark_demo(conn, "client", cursor.lastrowid)
             return cursor.lastrowid
 
     def get_client(self, client_id: int) -> sqlite3.Row | None:
@@ -446,7 +490,11 @@ class SalonDB:
             f"""
             SELECT b.*, {BOOKING_SERVICE_SELECT}, s.is_active,
                    c.tg_id, c.name AS client_name, c.phone, c.reinvite_opt_out,
-                   m.reinvite_days, m.demo_mode
+                   m.reinvite_days,
+                   CASE WHEN c.tg_id = m.tg_id AND EXISTS (
+                       SELECT 1 FROM demo_entities d WHERE d.master_id = m.tg_id
+                       AND d.kind = 'client' AND d.entity_id = c.id
+                   ) THEN 1 ELSE 0 END AS demo_mode
             FROM bookings b
             JOIN services s ON s.id = b.service_id
             JOIN clients c ON c.id = b.client_id
@@ -610,6 +658,7 @@ class SalonDB:
         source: str,
         reinvited_from_id: int | None,
         now: datetime | None,
+        expected_quote: list | None = None,
     ) -> int:
         """Проверка слота и INSERT внутри уже открытой транзакции вызывающего."""
         client = conn.execute(
@@ -622,6 +671,8 @@ class SalonDB:
         ).fetchone()
         if not client or not service:
             raise ValueError("Клиент или услуга не найдены")
+        if expected_quote is not None and service_quote(service) != expected_quote:
+            raise QuoteChanged("Условия услуги изменились. Проверьте стоимость и длительность заново.")
         if not self._slot_available(
             conn, service["duration_min"], self.get_master(), start_at, now or utc_now()
         ):
@@ -663,12 +714,13 @@ class SalonDB:
         source: str = "link",
         reinvited_from_id: int | None = None,
         now: datetime | None = None,
+        *, expected_quote: list | None = None,
     ) -> int:
         if source not in {"link", "manual", "reinvite"}:
             raise ValueError("Неизвестный источник записи")
         with self.transaction() as conn:
             return self._insert_booking(
-                conn, client_id, service_id, start_at, source, reinvited_from_id, now
+                conn, client_id, service_id, start_at, source, reinvited_from_id, now, expected_quote
             )
 
     def create_client_with_booking(
@@ -681,6 +733,7 @@ class SalonDB:
         source: str = "link",
         reinvited_from_id: int | None = None,
         now: datetime | None = None,
+        *, expected_quote: list | None = None, demo: bool = False,
     ) -> int:
         """Клиент (создать/обновить) и бронь — одна транзакция. При занятом слоте
         новый клиент не создаётся, а профиль существующего не изменяется."""
@@ -688,6 +741,8 @@ class SalonDB:
             raise ValueError("Неизвестный источник записи")
         if not name.strip() or not phone.strip():
             raise ValueError("Имя и телефон обязательны")
+        if demo and tg_id != self.master_id:
+            raise ValueError("Демо разрешено только для аккаунта мастера")
         with self.transaction() as conn:
             client_id = None
             if tg_id is not None:
@@ -697,6 +752,8 @@ class SalonDB:
                 ).fetchone()
                 client_id = row["id"] if row else None
             if client_id is not None:
+                if demo and not conn.execute("SELECT 1 FROM demo_entities WHERE master_id=? AND kind='client' AND entity_id=?", (self.master_id, client_id)).fetchone():
+                    raise ValueError("Демо требует отдельной базы")
                 conn.execute(
                     "UPDATE clients SET name = ?, phone = ? WHERE id = ?",
                     (name.strip(), phone.strip(), client_id),
@@ -707,8 +764,10 @@ class SalonDB:
                     (self.master_id, tg_id, name.strip(), phone.strip(), db_time(utc_now())),
                 )
                 client_id = cursor.lastrowid
+                if demo:
+                    self._mark_demo(conn, "client", client_id)
             return self._insert_booking(
-                conn, client_id, service_id, start_at, source, reinvited_from_id, now
+                conn, client_id, service_id, start_at, source, reinvited_from_id, now, expected_quote
             )
 
     def cancel_booking(self, booking_id: int) -> sqlite3.Row:
@@ -817,31 +876,14 @@ class SalonDB:
             count += 1
             seen.add(root)
 
-    @staticmethod
-    def _phone_digits(value: str | None) -> str:
-        return "".join(ch for ch in (value or "") if ch.isdigit())
-
     def _client_profile_ids_for_tg(self, conn, tg_id: int) -> list[int]:
-        """Профили клиента этого мастера: его tg_id и ручные профили (tg_id IS NULL)
-        с тем же нормализованным телефоном — иначе имя/телефон/история из ручной
-        записи остались бы после /delete_data."""
+        """Только профили подтверждённого Telegram ID. Телефон не доказывает
+        владение ручной записью: такие запросы проверяет сам мастер."""
         rows = conn.execute(
-            "SELECT id, phone FROM clients WHERE master_id = ? AND tg_id = ?",
+            "SELECT id FROM clients WHERE master_id = ? AND tg_id = ?",
             (self.master_id, tg_id),
         ).fetchall()
-        if not rows:
-            return []
-        ids = {row["id"] for row in rows}
-        phones = {self._phone_digits(row["phone"]) for row in rows} - {""}
-        if phones:
-            manual_rows = conn.execute(
-                "SELECT id, phone FROM clients WHERE master_id = ? AND tg_id IS NULL",
-                (self.master_id,),
-            ).fetchall()
-            for row in manual_rows:
-                if self._phone_digits(row["phone"]) in phones:
-                    ids.add(row["id"])
-        return sorted(ids)
+        return [row["id"] for row in rows]
 
     def active_bookings_for_deletion(self, tg_id: int) -> list[sqlite3.Row]:
         """Активные записи, которые будут удалены вместе с данными клиента:
@@ -864,8 +906,8 @@ class SalonDB:
             ).fetchall()
 
     def delete_client_data(self, tg_id: int) -> int:
-        """Удаляет данные клиента этого мастера по tg_id (и связанные ручные
-        профили с тем же телефоном): связи переносов, записи и профили.
+        """Удаляет данные клиента этого мастера только по tg_id:
+        связи переносов, записи и профили.
         Возвращает число удалённых профилей (0 — данных нет)."""
         with self.transaction() as conn:
             ids = self._client_profile_ids_for_tg(conn, tg_id)
@@ -893,6 +935,10 @@ class SalonDB:
                 )
             conn.execute(
                 f"DELETE FROM clients WHERE master_id = ? AND id IN ({placeholders})",
+                (self.master_id, *ids),
+            )
+            conn.execute(
+                f"DELETE FROM demo_entities WHERE master_id = ? AND kind = 'client' AND entity_id IN ({placeholders})",
                 (self.master_id, *ids),
             )
             return len(ids)
@@ -944,30 +990,51 @@ class SalonDB:
             f"""
             SELECT b.*, {BOOKING_SERVICE_SELECT}, s.is_active,
                    c.tg_id, c.name AS client_name, c.phone, c.reinvite_opt_out,
-                   m.reinvite_days, m.demo_mode
+                   m.reinvite_days,
+                   CASE WHEN c.tg_id = m.tg_id AND EXISTS (
+                       SELECT 1 FROM demo_entities d WHERE d.master_id = m.tg_id
+                       AND d.kind = 'client' AND d.entity_id = c.id
+                   ) THEN 1 ELSE 0 END AS demo_mode
             FROM bookings b
             JOIN services s ON s.id = b.service_id
             JOIN clients c ON c.id = b.client_id
             JOIN masters m ON m.tg_id = b.master_id
-            WHERE b.master_id = ? AND b.status = 'done' AND b.reinvite_sent = 0
-              AND c.reinvite_opt_out = 0 AND c.tg_id IS NOT NULL
-              AND NOT EXISTS (
-                  SELECT 1 FROM bookings active
-                  WHERE active.client_id = b.client_id AND active.status = 'active'
-              )
-            ORDER BY b.end_at
+            WHERE b.master_id = ? AND b.status = 'done'
+              AND c.tg_id IS NOT NULL
+            ORDER BY b.end_at DESC, b.id DESC
             """,
             (self.master_id,),
         ).fetchall()
-        return [
-            row
-            for row in rows
-            if from_db_time(row["end_at"]) + (
-                timedelta(seconds=60)
-                if row["demo_mode"]
-                else timedelta(days=row["reinvite_days"])
-            ) <= now
-        ]
+        # Не отправляем старые приглашения даже после отправки последнего.
+        latest = {}
+        for row in rows:
+            key = ("demo", row["client_id"]) if row["demo_mode"] else ("real", row["tg_id"])
+            latest.setdefault(key, row)
+        result = []
+        for row in latest.values():
+            if row["reinvite_sent"] or row["reinvite_opt_out"]:
+                continue
+            if row["demo_mode"]:
+                active = self.active_booking_for_client(row["client_id"])
+            else:
+                active = self.conn.execute(
+                    """SELECT 1 FROM bookings a JOIN clients ac ON ac.id = a.client_id
+                       WHERE a.master_id = ? AND ac.tg_id = ? AND a.status = 'active'
+                       LIMIT 1""",
+                    (self.master_id, row["tg_id"]),
+                ).fetchone()
+                if self.conn.execute(
+                    """SELECT 1 FROM clients WHERE master_id = ? AND tg_id = ?
+                       AND reinvite_opt_out = 1 LIMIT 1""",
+                    (self.master_id, row["tg_id"]),
+                ).fetchone():
+                    continue
+            if active:
+                continue
+            interval = timedelta(seconds=60) if row["demo_mode"] else timedelta(days=row["reinvite_days"])
+            if from_db_time(row["end_at"]) + interval <= now:
+                result.append(row)
+        return sorted(result, key=lambda row: (row["end_at"], row["id"]))
 
     def set_reinvite_opt_out(self, client_id: int, value: bool = True) -> None:
         with self.transaction() as conn:

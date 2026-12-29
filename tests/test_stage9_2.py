@@ -340,8 +340,8 @@ async def test_demo_client_without_free_window_alerts_and_stays_clean(db):
 
 def test_cleanup_keeps_service_referenced_by_real_booking(db):
     database, service_id = db
-    demo_service_id = database.add_service("Гель (демо)", 1500, 45)
-    demo_client = database.create_client(1, "Анна (демо)", "+79990000001")
+    demo_service_id = database.add_service("Гель (демо)", 1500, 45, demo=True)
+    demo_client = database.create_client(1, "Анна (демо)", "+79990000001", demo=True)
     real_client = database.create_client(1, "Ольга", "+79990000002")
     slots = database.next_slots(demo_service_id, limit=8)
     demo_booking = database.create_booking(demo_client, demo_service_id, slots[0])
@@ -361,7 +361,7 @@ def test_cleanup_keeps_service_referenced_by_real_booking(db):
     assert service is not None, "услуга с реальными записями сохранена"
     assert service["is_active"] == 0
 
-    unused = database.add_service("Педикюр (демо)", 2500, 90)
+    unused = database.add_service("Педикюр (демо)", 2500, 90, demo=True)
     cleanup_demo_data(database)
     assert database.get_service(unused) is None, "неиспользуемая демо-услуга удаляется"
 

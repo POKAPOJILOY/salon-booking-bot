@@ -25,7 +25,7 @@ from client import (
     client_delete_data_request,
     client_privacy,
 )
-from database import LOCAL_TZ, SalonDB, local_time, utc_now
+from database import LOCAL_TZ, SalonDB, local_time, utc_now, service_quote
 from day_widget import DAY_WIDGET_HTML
 from keyboards import panel_keyboard
 from test_webapp import BOT_TOKEN, CLIENT, MASTER, FakeBot, client_headers, first_slot, make_init_data, master_headers
@@ -73,7 +73,7 @@ async def create_booking(env, client):
     database, service_id, _, _ = env
     day, start_time = first_slot(database, service_id)
     response = await client.post("/api/booking", headers=client_headers(), json={
-        "service_id": service_id, "date": day, "time": start_time,
+        "service_id": service_id, "quote": service_quote(database.get_service(service_id)), "date": day, "time": start_time,
         "name": "Анна", "phone": "+79990000000",
     })
     assert response.status == 200, await response.text()
@@ -302,7 +302,7 @@ def test_delete_client_data_removes_only_this_client(env):
     database, service_id, _, _ = env
     first = database.upsert_client(CLIENT, "Анна", "+79990000000")
     second = database.upsert_client(200, "Мария", "+79990000001")
-    # Ручной профиль того же человека (телефон в другом формате) — тоже должен уйти.
+    # Ручной профиль с совпавшим телефоном не принадлежит подтверждённому Telegram ID.
     manual_same = database.create_client(None, "Анна", "+7 (999) 000-00-00")
     manual_other = database.create_client(None, "Светлана", "+79995550000")
     start = database.next_slots(service_id, limit=1)[0]
@@ -314,13 +314,13 @@ def test_delete_client_data_removes_only_this_client(env):
     other_booking = database.create_booking(manual_other, service_id, database.available_slots(service_id, day2)[4])
     assert database.reschedule_root_and_count(moved) == (first_booking, 1)
     active_before = database.active_bookings_for_deletion(CLIENT)
-    assert {row["id"] for row in active_before} == {moved, manual_booking}
+    assert {row["id"] for row in active_before} == {moved}
     deleted = database.delete_client_data(CLIENT)
-    assert deleted == 2  # tg_id профиль + ручной профиль с тем же телефоном
+    assert deleted == 1  # только подтверждённый Telegram-профиль
     assert database.get_client_by_tg(CLIENT) is None
-    assert database.get_client(manual_same) is None
+    assert database.get_client(manual_same) is not None
     assert database.get_booking(first_booking) is None and database.get_booking(moved) is None
-    assert database.get_booking(manual_booking) is None
+    assert database.get_booking(manual_booking) is not None
     assert database.conn.execute("SELECT COUNT(*) AS n FROM booking_reschedules").fetchone()["n"] == 0
     assert database.get_booking(second_booking)["status"] == "active"
     assert database.get_booking(other_booking)["status"] == "active"

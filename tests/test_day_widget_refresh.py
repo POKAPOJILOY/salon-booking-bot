@@ -10,10 +10,10 @@ from aiogram.fsm.storage.memory import MemoryStorage
 
 import day_widget
 from client import confirm_booking
-from database import LOCAL_TZ, SalonDB, db_time, utc_now
+from database import LOCAL_TZ, SalonDB, db_time, utc_now, service_quote
 from day_widget import refresh_open_day, send_day_widget
 from scheduler import process_pending
-from widget import handle_widget_update
+from widget import handle_widget_update, quote_token
 
 
 class FakeBot:
@@ -71,7 +71,7 @@ async def test_client_booking_edits_open_day_and_caption_has_summary(db):
     assert initial.caption.startswith("📅 Расписание · ")
     state = FSMContext(MemoryStorage(), StorageKey(bot_id=1, chat_id=100, user_id=100))
     await state.set_data({
-        "service_id": service_id, "start_at": start.isoformat(), "name": "Анна",
+        "service_id": service_id, "quote": service_quote(database.get_service(service_id)), "start_at": start.isoformat(), "name": "Анна",
         "phone": "+79990000000", "source": "link", "reinvited_from_id": None,
     })
     await confirm_booking(callback(), state, database, bot, 1)
@@ -98,7 +98,7 @@ async def test_reinvite_booking_edits_open_day(db):
     )
     update = SimpleNamespace(widget_query={
         "id": "book-query", "from": {"id": 100}, "chat": {"id": 100},
-        "message_id": 42, "data": f"book:{cursor.lastrowid}:{start.isoformat()}",
+        "message_id": 42, "data": f"book:{cursor.lastrowid}:{quote_token(database.get_service(service_id))}:{start.isoformat()}",
     })
     await handle_widget_update(update, bot, database, 1)
     edits = [method for method in bot.methods if method.__api_method__ == "editMessageWidgetData"]

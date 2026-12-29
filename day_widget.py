@@ -188,7 +188,7 @@ def day_widget_state(db: SalonDB, day: date, now: datetime | None = None) -> str
         "d": day.isoformat(),
         "title": texts.day_title(day, now.astimezone(LOCAL_TZ).date()).removeprefix("📅 "),
         "summary": texts.day_summary(len(bookings), len(free_slots)),
-        "revenue": f"Выручка по записи: {texts.money(sum(row['price'] for row in bookings))}",
+        "revenue": f"Стоимость записей: {texts.money(sum(row['price'] for row in bookings))}",
         "items": [_compact_item(item) for item in items],
     }
     return json.dumps(_fit_payload(payload), ensure_ascii=False, separators=(",", ":"))

@@ -12,7 +12,7 @@ from aiogram.types import CallbackQuery, Message
 
 import config
 import texts
-from database import BOOKING_SERVICE_SELECT, SalonDB, SlotUnavailable
+from database import BOOKING_SERVICE_SELECT, SalonDB, SlotUnavailable, QuoteChanged, service_quote, client_day_allowed, LOCAL_TZ
 from keyboards import (
     back_to_confirm_keyboard,
     booking_actions,
@@ -33,6 +33,8 @@ from notifications import notify_master
 from day_widget import safe_refresh_open_day
 
 router = Router()
+router.message.filter(F.chat.type == "private")
+router.callback_query.filter(F.message.chat.type == "private")
 
 CLIENT_MENU_LABELS = frozenset({texts.CLIENT_BOOK, texts.CLIENT_BOOKINGS})
 
@@ -44,6 +46,7 @@ async def client_menu_interrupt_middleware(handler, event, data):
     text = getattr(event, "text", None)
     if (
         text in CLIENT_MENU_LABELS
+        and getattr(getattr(event, "chat", None), "type", None) == "private"
         and getattr(event, "from_user", None)
         and event.from_user.id != data.get("master_id")
     ):
@@ -172,6 +175,10 @@ def reschedule_grid(db: SalonDB, data: dict) -> tuple[int | None, int | None]:
 async def show_confirmation(message, state: FSMContext, db: SalonDB) -> None:
     data = await state.get_data()
     service = db.get_service(data["service_id"])
+    if not service or not service["is_active"]:
+        await show_services(message, state, db)
+        return
+    await state.update_data(quote=service_quote(service))
     await state.set_state(BookingStates.confirm)
     text = f"{texts.CONFIRM}\n\n{texts.confirm_card(data, service)}"
     if isinstance(message, Message):
@@ -236,7 +243,9 @@ async def client_privacy(message: Message, state: FSMContext, master_id: int) ->
         text = (
             f"{texts.PRIVACY_TITLE}.\n"
             "Бот хранит имя, телефон и историю записей только для записи и напоминаний; "
-            "данные не передаются третьим лицам.\n"
+            "данные доступны мастеру, Telegram и его хостингу. Команда /delete_data удаляет "
+            "связанные с вашим Telegram ID записи из рабочей базы. Ручные записи проверяет мастер отдельно; "
+            "копии в бэкапах и Telegram могут сохраняться после удаления.\n"
             f"{texts.CLIENT_PRIVACY_HINT}"
         )
     await message.answer(text)
@@ -257,7 +266,7 @@ async def client_delete_data_request(message: Message, state: FSMContext, master
 async def client_delete_data_confirm(
     callback: CallbackQuery, state: FSMContext, db: SalonDB, bot, master_id: int
 ) -> None:
-    # Активные записи клиента (включая ручные профили с тем же телефоном)
+    # Активные записи только подтверждённого Telegram-профиля
     # исчезнут вместе с данными — мастер должен узнать об освободившихся слотах.
     active_bookings = db.active_bookings_for_deletion(callback.from_user.id)
     deleted = db.delete_client_data(callback.from_user.id)
@@ -379,6 +388,10 @@ async def choose_date(callback: CallbackQuery, state: FSMContext, db: SalonDB) -
         await callback.answer(texts.STALE_SCREEN)
         return
     day = date.fromisoformat(callback.data.split(":")[1])
+    if not client_day_allowed(day):
+        await callback.answer("Запись доступна только на ближайшие 21 день", show_alert=True)
+        await show_dates(callback.message, state, db)
+        return
     await state.update_data(day=day.isoformat())
     duration_min, exclude_id = reschedule_grid(db, data)
     keyboard = times_keyboard(
@@ -404,6 +417,10 @@ async def choose_time(callback: CallbackQuery, state: FSMContext, db: SalonDB, b
         await state.clear()
         await show_services(callback.message, state, db)
         await callback.answer(texts.STALE_SCREEN)
+        return
+    if start_at.tzinfo is None or not client_day_allowed(start_at.astimezone(LOCAL_TZ).date()):
+        await callback.answer("Запись доступна только на ближайшие 21 день", show_alert=True)
+        await show_dates(callback.message, state, db)
         return
     await state.update_data(start_at=start_at.isoformat())
     if data.get("reschedule_id"):
@@ -508,6 +525,15 @@ async def confirm_booking(callback: CallbackQuery, state: FSMContext, db: SalonD
         await show_services(callback.message, state, db)
         await callback.answer(texts.STALE_SCREEN)
         return
+    if not isinstance(data.get("quote"), list):
+        await callback.answer("Подтвердите актуальные условия записи ещё раз.", show_alert=True)
+        await show_confirmation(callback.message, state, db)
+        return
+    start = datetime.fromisoformat(data["start_at"])
+    if start.tzinfo is None or not client_day_allowed(start.astimezone(LOCAL_TZ).date()):
+        await callback.answer("Запись доступна только на ближайшие 21 день", show_alert=True)
+        await show_dates(callback.message, state, db)
+        return
     # Клиент и бронь создаются одной транзакцией: при занятом слоте профиль не меняется.
     try:
         booking_id = db.create_client_with_booking(
@@ -515,10 +541,14 @@ async def confirm_booking(callback: CallbackQuery, state: FSMContext, db: SalonD
             data["name"],
             data["phone"],
             data["service_id"],
-            datetime.fromisoformat(data["start_at"]),
+            start,
             source=data.get("source", "link"),
-            reinvited_from_id=data.get("reinvited_from_id"),
+            reinvited_from_id=data.get("reinvited_from_id"), expected_quote=data["quote"],
         )
+    except QuoteChanged as exc:
+        await callback.answer(str(exc), show_alert=True)
+        await show_confirmation(callback.message, state, db)
+        return
     except (ValueError, SlotUnavailable):
         await callback.answer(texts.SLOT_TAKEN, show_alert=True)
         await show_dates(callback.message, state, db)
@@ -571,7 +601,10 @@ async def confirm_reschedule(callback: CallbackQuery, state: FSMContext, db: Sal
         return
     try:
         # Атомарная операция со встроенной проверкой доступности слота.
-        new_id = db.reschedule_booking(booking_id, datetime.fromisoformat(start_raw))
+        start = datetime.fromisoformat(start_raw)
+        if start.tzinfo is None or not client_day_allowed(start.astimezone(LOCAL_TZ).date()):
+            raise SlotUnavailable("Перенос доступен только на ближайшие 21 день")
+        new_id = db.reschedule_booking(booking_id, start)
     except SlotUnavailable:
         # Старая запись не изменилась: предлагаем актуальные даты заново.
         await state.update_data(start_at=None)

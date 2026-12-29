@@ -30,7 +30,7 @@ from database import (
     SlotUnavailable,
     utc_now,
 )
-from demo import cleanup_demo_data, create_busy_demo_day, run_client_demo, run_demo_scenario
+from demo import cleanup_demo_data, create_busy_demo_day, ensure_demo_data_safe, run_client_demo, run_demo_scenario
 from day_widget import refresh_open_day, safe_refresh_open_day, send_day_widget
 from keyboards import inline_keyboard, master_reply_menu, next_step_keyboard, panel_keyboard
 from views import (
@@ -49,8 +49,8 @@ class MasterOnly(BaseFilter):
         return bool(event.from_user and event.from_user.id == master_id)
 
 
-router.message.filter(MasterOnly())
-router.callback_query.filter(MasterOnly())
+router.message.filter(F.chat.type == "private", MasterOnly())
+router.callback_query.filter(F.message.chat.type == "private", MasterOnly())
 
 MENU_LABELS = frozenset({
     texts.MASTER_PANEL, texts.MASTER_TODAY, texts.MASTER_ADD,
@@ -66,6 +66,7 @@ async def menu_interrupt_middleware(handler, event, data):
     text = getattr(event, "text", None)
     if (
         text in MENU_LABELS
+        and getattr(getattr(event, "chat", None), "type", None) == "private"
         and getattr(event, "from_user", None)
         and event.from_user.id == data.get("master_id")
     ):
@@ -1852,6 +1853,11 @@ async def settings(event, state: FSMContext, db: SalonDB) -> None:
 async def demo_toggle(callback: CallbackQuery, db: SalonDB) -> None:
     enabled = not db.get_master()["demo_mode"]
     if enabled:
+        try:
+            require_demo_enabled(db)
+        except SlotUnavailable as exc:
+            await callback.answer(str(exc), show_alert=True)
+            return
         db.update_master(demo_mode=1)
     else:
         cleanup_demo_data(db)
@@ -1921,12 +1927,18 @@ def stats_text(db: SalonDB) -> str:
             f"Вернулись по приглашению: {row['reinvite']}",
             f"Отменено: {row['cancelled']}",
             f"Напоминаний отправлено: {row['reminders']}",
-            f"Выручка по завершённым визитам: {texts.money(row['revenue'])}",
+            f"Стоимость прошедших записей (оплата не подтверждена): {texts.money(row['revenue'])}",
         ])
     return "\n".join(lines)
 
 
 # ---------------------------------------------------------------- демо
+
+def require_demo_enabled(db: SalonDB) -> None:
+    if not config.DEMO_ENABLED:
+        raise SlotUnavailable("Демо доступно только на отдельном тестовом боте.")
+    ensure_demo_data_safe(db)
+
 
 @router.callback_query(F.data == "admin_demo")
 @menu_interruptible
@@ -1946,6 +1958,7 @@ async def demo(event, db: SalonDB, bot, master_id: int) -> None:
 @router.callback_query(F.data == "demo_full")
 async def demo_full(callback: CallbackQuery, db: SalonDB, bot, master_id: int) -> None:
     try:
+        require_demo_enabled(db)
         run_demo_scenario(bot, db, master_id)
     except SlotUnavailable as exc:
         await callback.answer(str(exc), show_alert=True)
@@ -1958,6 +1971,7 @@ async def demo_full(callback: CallbackQuery, db: SalonDB, bot, master_id: int) -
 @router.callback_query(F.data == "demo_busy")
 async def demo_busy(callback: CallbackQuery, db: SalonDB, bot, master_id: int) -> None:
     try:
+        require_demo_enabled(db)
         day = create_busy_demo_day(db, master_id)
     except SlotUnavailable as exc:
         await callback.answer(str(exc), show_alert=True)
@@ -1970,6 +1984,7 @@ async def demo_busy(callback: CallbackQuery, db: SalonDB, bot, master_id: int) -
 @router.callback_query(F.data == "demo_client")
 async def demo_client(callback: CallbackQuery, db: SalonDB, bot, master_id: int) -> None:
     try:
+        require_demo_enabled(db)
         run_client_demo(bot, db, master_id)
     except SlotUnavailable as exc:
         await callback.answer(str(exc), show_alert=True)

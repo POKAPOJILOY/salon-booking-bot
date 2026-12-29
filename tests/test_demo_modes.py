@@ -91,3 +91,26 @@ async def test_client_demo_plays_full_path_with_sales_notes(db, monkeypatch):
     assert texts.DEMO_CLIENT_CONFIRM in texts_sent
     assert texts.DEMO_CLIENT_RETURN in texts_sent
     assert any(method.__api_method__ == "sendWidget" for method in bot.methods)
+
+
+def test_pilot_demo_refuses_real_clients_and_never_cleans_by_name(db):
+    from database import SlotUnavailable
+    manual = db.upsert_client(12345, "Вера (демо)", "+79990000123")
+    service = db.add_service("МАНИКЮР (демо)", 1500, 60)
+    with pytest.raises(SlotUnavailable):
+        demo.create_demo_data(db, 1)
+    assert db.get_master()["demo_mode"] == 0
+    demo.cleanup_demo_data(db)
+    assert db.get_service(service)["is_active"] == 1
+    assert db.conn.execute("SELECT name FROM clients WHERE id=?", (manual,)).fetchone()[0] == "Вера (демо)"
+
+
+@pytest.mark.asyncio
+async def test_pilot_demo_command_disabled_by_default(db, monkeypatch):
+    import config
+    monkeypatch.setattr(config, "DEMO_ENABLED", False)
+    callback = SimpleNamespace(answer=AsyncMock())
+    await admin.demo_full(callback, db, FakeBot(), 1)
+    assert callback.answer.await_args.kwargs["show_alert"]
+    assert db.conn.execute("SELECT COUNT(*) FROM bookings").fetchone()[0] == 0
+    assert db.get_master()["demo_mode"] == 0

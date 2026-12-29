@@ -20,7 +20,7 @@ import client as client_module
 import config
 import texts
 from client import valid_phone
-from database import LOCAL_TZ, SalonDB, SlotUnavailable, db_time, local_time, utc_now
+from database import LOCAL_TZ, SalonDB, SlotUnavailable, db_time, local_time, utc_now, service_quote
 from keyboards import master_reply_menu
 from scheduler import process_pending
 from test_webapp import BOT_TOKEN, CLIENT, MASTER, client_headers, first_slot, make_init_data
@@ -532,7 +532,7 @@ async def test_booking_succeeds_even_if_notifications_fail(env, caplog):
     day, slot_time = first_slot(database, service_id)
     with caplog.at_level(logging.ERROR):
         response = await client.post("/api/booking", headers=client_headers(), json={
-            "service_id": service_id, "date": day, "time": slot_time,
+            "service_id": service_id, "quote": service_quote(database.get_service(service_id)), "date": day, "time": slot_time,
             "name": "Анна", "phone": "+79990000000",
         })
     assert response.status == 200
@@ -546,7 +546,7 @@ async def test_api_busy_slot_keeps_existing_profile(env):
     database, service_id, bot, app = env
     client = await web_client(app)
     day, slot_time = first_slot(database, service_id)
-    body = {"service_id": service_id, "date": day, "time": slot_time,
+    body = {"service_id": service_id, "quote": service_quote(database.get_service(service_id)), "date": day, "time": slot_time,
             "name": "Анна", "phone": "+79990000000"}
     response = await client.post("/api/booking", headers=client_headers(), json=body)
     assert response.status == 200

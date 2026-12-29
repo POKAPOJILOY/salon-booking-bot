@@ -39,10 +39,23 @@ async def main() -> None:
         raise SystemExit("Заполните BOT_TOKEN и MASTER_ID в файле .env")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     db = SalonDB(master_id=MASTER_ID)
+    if config.DEMO_ENABLED and db.demo_has_real_clients():
+        db.close()
+        raise SystemExit("Для DEMO_ENABLED используйте отдельную пустую базу и отдельного Telegram-бота")
+    if not config.DEMO_ENABLED:
+        # Legacy demo_mode не должен переноситься в коммерческое окружение.
+        # Ничего не удаляем автоматически по имени или телефону.
+        if db.conn.execute("SELECT 1 FROM demo_entities WHERE master_id = ? LIMIT 1", (MASTER_ID,)).fetchone():
+            db.close()
+            raise SystemExit("Демо-база не может быть запущена как production")
+        if db.get_master()["demo_mode"]:
+            db.close()
+            raise SystemExit("В базе активен старый демо-режим. Проверьте копию базы перед отключением; автоматического удаления нет.")
     bot = Bot(BOT_TOKEN)
     dp = Dispatcher()
     dp.include_router(admin.router)
-    dp.include_router(client.router)
+    if not config.DEMO_ENABLED:
+        dp.include_router(client.router)
     dp.update.register(handle_widget_update)
     # Автобэкапы только для файловой БД; :memory: (тесты) не копируется.
     backup_runner = AutoBackup(DB_PATH) if is_file_db(DB_PATH) else None

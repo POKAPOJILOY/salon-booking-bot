@@ -34,7 +34,7 @@ from client import (
     save_phone,
     show_confirmation,
 )
-from database import SalonDB, local_time
+from database import SalonDB, local_time, service_quote
 from keyboards import phone_keyboard
 from test_stage4 import DummySession, FakeBot, click, incoming
 
@@ -99,7 +99,7 @@ def active_booking(database, service_id, tg_id=100, name="Анна", slot=None):
 def confirm_state(database, service_id, **extra):
     state = fsm()
     data = {
-        "service_id": service_id,
+        "service_id": service_id, "quote": service_quote(database.get_service(service_id)),
         "start_at": database.next_slots(service_id, limit=1)[0].isoformat(),
         "name": "Анна",
         "phone": "+79990000000",

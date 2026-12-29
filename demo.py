@@ -10,15 +10,23 @@ from notifications import notify_master
 _background_tasks = set()
 
 
+def ensure_demo_data_safe(db: SalonDB) -> None:
+    if db.demo_has_real_clients():
+        raise SlotUnavailable("Демо требует отдельной базы без реальных клиентов. Данные не изменены.")
+
+
 def demo_service(db: SalonDB):
     rows = db.list_services()
     if rows:
         return rows[0]
-    service_id = db.add_service("Маникюр (демо)", 2000, 60)
+    service_id = db.add_service("Маникюр (демо)", 2000, 60, demo=True)
     return db.get_service(service_id)
 
 
 def create_demo_data(db: SalonDB, master_id: int, now: datetime | None = None) -> tuple[int, int]:
+    ensure_demo_data_safe(db)
+    if master_id != db.master_id:
+        raise SlotUnavailable("Демо доступно только мастеру")
     now = now or utc_now()
     db.update_master(demo_mode=1)
     if not db.get_schedules():
@@ -29,9 +37,9 @@ def create_demo_data(db: SalonDB, master_id: int, now: datetime | None = None) -
     slots = db.available_slots(service["id"], tomorrow, now)
     if not slots:
         raise SlotUnavailable("Для демо нужно свободное время завтра. Освободите хотя бы одно окно.")
-    future_client = db.create_client(master_id, "Анна (демо)", "+79990000000")
+    future_client = db.create_client(master_id, "Анна (демо)", "+79990000000", demo=True)
     future_id = db.create_booking(future_client, service["id"], slots[0], source="link", now=now)
-    completed_client = db.create_client(master_id, "Мария (демо)", "+79990000001")
+    completed_client = db.create_client(master_id, "Мария (демо)", "+79990000001", demo=True)
     with db.transaction() as conn:
         cursor = conn.execute(
             """
@@ -81,6 +89,9 @@ def run_demo_scenario(bot, db: SalonDB, master_id: int) -> tuple[int, int]:
 
 
 def create_busy_demo_day(db: SalonDB, master_id: int, now: datetime | None = None) -> date:
+    ensure_demo_data_safe(db)
+    if master_id != db.master_id:
+        raise SlotUnavailable("Демо доступно только мастеру")
     now = now or utc_now()
     db.update_master(demo_mode=1)
     service = demo_service(db)
@@ -106,14 +117,14 @@ def create_busy_demo_day(db: SalonDB, master_id: int, now: datetime | None = Non
             break
     else:
         raise SlotUnavailable("Для перегруженного дня нужен рабочий день с восемью свободными окнами.")
-    client_id = db.create_client(master_id, "Анна (демо)", "+79990000000")
+    client_id = db.create_client(master_id, "Анна (демо)", "+79990000000", demo=True)
     for start in selected:
         db.create_booking(client_id, service["id"], start, source="link", now=now)
     # Блоки кладём в реальные свободные щели: блок поверх активной записи запрещён.
     free = db.available_slots(service["id"], day, now)
     for slot, label in zip(free, ("ДЕМО · Звонок", "ДЕМО · Личное дело")):
         local = local_time(slot.isoformat())
-        db.add_block(day, f"{local:%H:%M}", f"{(local + timedelta(minutes=15)):%H:%M}", label)
+        db.add_block(day, f"{local:%H:%M}", f"{(local + timedelta(minutes=15)):%H:%M}", label, demo=True)
     return day
 
 
@@ -148,8 +159,10 @@ def run_client_demo(bot, db: SalonDB, master_id: int) -> tuple[int, int]:
 def cleanup_demo_data(db: SalonDB) -> None:
     with db.transaction() as conn:
         demo_client_ids = conn.execute(
-            "SELECT id FROM clients WHERE master_id = ? AND name LIKE '%(демо)%'",
-            (db.master_id,),
+            """SELECT c.id FROM clients c JOIN demo_entities d ON d.entity_id = c.id
+               AND d.master_id = c.master_id AND d.kind = 'client'
+               WHERE c.master_id = ? AND c.tg_id = ?""",
+            (db.master_id, db.master_id),
         ).fetchall()
         ids = [row["id"] for row in demo_client_ids]
         if ids:
@@ -163,14 +176,26 @@ def cleanup_demo_data(db: SalonDB) -> None:
                 """,
                 (db.master_id, *ids, db.master_id, *ids),
             )
+            conn.execute(
+                f"""UPDATE bookings SET reinvited_from_id = NULL WHERE master_id = ?
+                    AND reinvited_from_id IN (
+                        SELECT id FROM bookings WHERE master_id = ? AND client_id IN ({placeholders})
+                    )""", (db.master_id, db.master_id, *ids),
+            )
             conn.execute(f"DELETE FROM bookings WHERE master_id = ? AND client_id IN ({placeholders})", (db.master_id, *ids))
             conn.execute(f"DELETE FROM clients WHERE master_id = ? AND id IN ({placeholders})", (db.master_id, *ids))
-        conn.execute("DELETE FROM blocks WHERE master_id = ? AND reason LIKE 'ДЕМО%'", (db.master_id,))
+        conn.execute(
+            """DELETE FROM blocks WHERE master_id = ? AND id IN (
+                 SELECT entity_id FROM demo_entities WHERE master_id = ? AND kind = 'block'
+               )""", (db.master_id, db.master_id),
+        )
         # Демо-услугу удаляем, только если на неё не осталось ссылок из bookings:
         # иначе реальные записи потеряли бы услугу. В таком случае услуга
         # сохраняется и мягко отключается, снимки SB-11 не меняются.
         demo_services = conn.execute(
-            "SELECT id FROM services WHERE master_id = ? AND name LIKE '%(демо)%'",
+            """SELECT s.id FROM services s JOIN demo_entities d ON d.entity_id = s.id
+               AND d.master_id = s.master_id AND d.kind = 'service'
+               WHERE s.master_id = ?""",
             (db.master_id,),
         ).fetchall()
         for row in demo_services:
@@ -182,6 +207,7 @@ def cleanup_demo_data(db: SalonDB) -> None:
                 conn.execute("UPDATE services SET is_active = 0 WHERE id = ?", (row["id"],))
             else:
                 conn.execute("DELETE FROM services WHERE id = ?", (row["id"],))
+        conn.execute("DELETE FROM demo_entities WHERE master_id = ?", (db.master_id,))
     db.update_master(demo_mode=0)
     from day_widget import _day_widgets
 

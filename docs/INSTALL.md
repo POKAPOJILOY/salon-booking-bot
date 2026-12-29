@@ -35,6 +35,7 @@ SQLite-база. Оплаты и CRM внутри нет.
 | `MASTER_ID` | да | `123456789` | Telegram ID мастера |
 | `TZ` | да | `Europe/Moscow` | Часовой пояс расписания и напоминаний |
 | `DB_PATH` | да | `/data/salon.db` | Путь к постоянной SQLite-базе |
+| `DEMO_ENABLED` | нет | `false` | Только отдельный демонстрационный бот и пустая отдельная БД; рабочий бот: false |
 | `WIDGETS_ENABLED` | нет | `false` | Старые HTML-виджеты Telegram; по умолчанию выключены |
 | `WEBAPP_PUBLIC_URL` | да для Mini App | `https://bot.example.ru` | Публичный HTTPS-адрес без слэша на конце |
 | `WEBAPP_PORT` | да | `80` (Amvera) / `8080` (VPS за прокси) | Порт встроенного HTTP-сервера Mini App |

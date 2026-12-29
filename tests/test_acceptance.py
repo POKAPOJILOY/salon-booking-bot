@@ -12,7 +12,7 @@ from aiogram.methods import EditMessageText
 import admin
 import texts
 from client import confirm_booking
-from database import LOCAL_TZ, SalonDB, SlotUnavailable, utc_now
+from database import LOCAL_TZ, SalonDB, SlotUnavailable, utc_now, service_quote
 from day_widget import day_widget_state
 from widget import handle_widget_update
 
@@ -193,7 +193,7 @@ async def accept_stats(db):
 async def accept_client_booking(db):
     start = db.next_slots(1, limit=1)[0]
     fsm = state(100)
-    await fsm.set_data({"service_id": 1, "start_at": start.isoformat(), "name": "Анна", "phone": "+79990000000", "source": "link", "reinvited_from_id": None})
+    await fsm.set_data({"service_id": 1, "quote": service_quote(db.get_service(1)), "start_at": start.isoformat(), "name": "Анна", "phone": "+79990000000", "source": "link", "reinvited_from_id": None})
     bot = FakeBot()
     await confirm_booking(callback("confirm", user_id=100), fsm, db, bot, 1)
     assert db.get_booking(1)["client_name"] == "Анна"

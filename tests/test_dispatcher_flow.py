@@ -97,5 +97,25 @@ async def test_real_dispatcher_completes_client_booking_flow(tmp_path):
         master_id=1,
     )
     day_widgets = [method for method in bot.methods if method.__api_method__ == "sendWidget" and method.chat_id == 1]
-    assert any(method.caption.startswith("📅 Расписание") and "Выручка по записи" in method.chat_data for method in day_widgets)
+    assert any(method.caption.startswith("📅 Расписание") and "Стоимость записей" in method.chat_data for method in day_widgets)
+    database.close()
+
+
+@pytest.mark.asyncio
+async def test_pilot_group_commands_and_callbacks_are_ignored(tmp_path):
+    database = SalonDB(tmp_path / "private.db", master_id=1)
+    dp = Dispatcher()
+    # Other flow tests attach global routers, so use their handlers in a fresh dispatcher
+    # only if these routers were detached in the previous test.
+    for router in (admin.router, client.router):
+        if router.parent_router is not None:
+            router._parent_router = None
+        dp.include_router(router)
+    bot = FakeBot()
+    for user_id in (1, 100):
+        group = message(user_id, "/start").model_copy(update={"chat": Chat(id=-12345, type="group")})
+        await dp.feed_update(bot, Update(update_id=user_id, message=group), db=database, master_id=1)
+        callback = CallbackQuery(id=str(user_id), from_user=group.from_user, chat_instance="group", message=group, data="admin_settings" if user_id == 1 else "book")
+        await dp.feed_update(bot, Update(update_id=user_id+1000, callback_query=callback), db=database, master_id=1)
+    assert bot.methods == []
     database.close()

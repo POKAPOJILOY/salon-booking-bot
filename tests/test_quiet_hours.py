@@ -117,7 +117,7 @@ async def test_demo_reinvite_ignores_quiet_hours(db):
     database, service_id = db
     database.update_master(demo_mode=1)
     night = local_at(3)
-    client_id = database.upsert_client(100, "Анна", "+79990000000")
+    client_id = database.create_client(1, "Анна (демо)", "+79990000000", demo=True)
     visit_id = completed_visit(database, service_id, client_id, night - timedelta(seconds=61))
     sender = Sender()
     await process_pending(object(), database, 1, now=night, reinvite_sender=sender)

@@ -8,7 +8,7 @@ from aiogram.fsm.storage.base import StorageKey
 from aiogram.fsm.storage.memory import MemoryStorage
 
 from client import confirm_booking, start_reinvite
-from database import LOCAL_TZ, SalonDB
+from database import LOCAL_TZ, SalonDB, service_quote
 
 
 @pytest.fixture
@@ -41,7 +41,7 @@ async def test_confirmation_creates_booking_and_notifies_master(db):
     start = database.next_slots(service_id, limit=1)[0]
     state = fsm()
     await state.set_data({
-        "service_id": service_id,
+        "service_id": service_id, "quote": service_quote(database.get_service(service_id)),
         "start_at": start.isoformat(),
         "name": "Анна",
         "phone": "+79990000000",

@@ -272,9 +272,8 @@ def test_backup_restore_preserves_reschedule_links(tmp_path):
 
 def test_demo_cleanup_with_reschedule_links(db):
     database, service_id = db
-    booking_id = make_booking(
-        database, service_id, utc_now() + timedelta(days=10), tg=555, name="Ольга (демо)"
-    )
+    client_id = database.create_client(1, "Ольга (демо)", "+79990000555", demo=True)
+    booking_id = database.create_booking(client_id, service_id, snap(utc_now() + timedelta(days=10)))
     database.reschedule_booking(booking_id, snap(utc_now() + timedelta(days=11)))
     cleanup_demo_data(database)  # не должно падать с FOREIGN KEY ошибкой
     assert database.conn.execute("SELECT COUNT(*) FROM bookings").fetchone()[0] == 0

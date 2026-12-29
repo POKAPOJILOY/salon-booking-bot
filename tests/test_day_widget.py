@@ -51,7 +51,7 @@ def test_day_widget_state_sorts_items_compresses_free_time_and_calculates_revenu
     state = json.loads(day_widget_state(database, day))
     assert state["d"] == day.isoformat()
     assert "1 запис" in state["summary"]
-    assert state["revenue"] == "Выручка по записи: 2 000 ₽"
+    assert state["revenue"] == "Стоимость записей: 2 000 ₽"
     starts = [item.get("s", "00:00") for item in state["items"]]
     assert starts == sorted(starts)
     booking = next(item for item in state["items"] if item["t"] == "b")

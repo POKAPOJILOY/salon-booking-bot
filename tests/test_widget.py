@@ -8,7 +8,7 @@ import pytest
 
 import widget
 from database import SalonDB, db_time, utc_now
-from widget import WIDGET_HTML, handle_widget_update, send_reinvite_message, widget_state
+from widget import WIDGET_HTML, handle_widget_update, send_reinvite_message, widget_state, quote_token
 
 
 @pytest.fixture
@@ -35,13 +35,13 @@ def completed_visit(database, service_id, tg_id=100):
     return database.get_booking(cursor.lastrowid)
 
 
-def update_for(booking, start):
+def update_for(booking, start, service):
     return SimpleNamespace(widget_query={
         "id": "query-1",
         "from": {"id": booking["tg_id"]},
         "chat": {"id": booking["tg_id"]},
         "message_id": 42,
-        "data": f"book:{booking['id']}:{start.isoformat()}",
+        "data": f"book:{booking['id']}:{quote_token(service)}:{start.isoformat()}",
     })
 
 
@@ -97,8 +97,8 @@ async def test_double_widget_tap_creates_only_one_reinvite(db):
     old = completed_visit(database, service_id)
     start = database.next_slots(service_id, limit=1)[0]
     bot = FakeBot()
-    await handle_widget_update(update_for(old, start), bot, database, 1)
-    await handle_widget_update(update_for(old, start), bot, database, 1)
+    await handle_widget_update(update_for(old, start, database.get_service(service_id)), bot, database, 1)
+    await handle_widget_update(update_for(old, start, database.get_service(service_id)), bot, database, 1)
     rows = database.conn.execute("SELECT * FROM bookings WHERE status = 'active'").fetchall()
     assert len(rows) == 1
     assert rows[0]["source"] == "reinvite"
@@ -122,7 +122,7 @@ async def test_stale_widget_slot_is_refreshed(db):
     other_client = database.upsert_client(200, "Мария", "+79990000001")
     database.create_booking(other_client, service_id, start)
     bot = FakeBot()
-    await handle_widget_update(update_for(old, start), bot, database, 1)
+    await handle_widget_update(update_for(old, start, database.get_service(service_id)), bot, database, 1)
     assert database.active_booking_for_client(old["client_id"]) is None
     answer = next(method for method in bot.methods if method.__api_method__ == "answerWidgetQuery")
     assert json.loads(answer.data)["status"] == "stale"

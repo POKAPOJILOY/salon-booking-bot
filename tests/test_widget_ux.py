@@ -22,7 +22,7 @@ def test_widget_has_service_header_compact_height_and_selected_success_states():
     )
     booking = database.get_booking(cursor.lastrowid)
     state = json.loads(widget_state(database, booking))
-    assert state["title"] == "Маникюр · 2 000 ₽"
+    assert state["title"] == "Маникюр · 2 000 ₽ · 60 мин"
     assert state["subtitle"] == "Выберите удобное время"
     assert 200 <= widget_height(database, booking) <= 400
     assert "selected" in WIDGET_HTML

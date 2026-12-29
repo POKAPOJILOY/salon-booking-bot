@@ -20,7 +20,7 @@ import client as client_module
 import config
 import texts
 from admin import onboarding_done_screen, onboarding_needs, onboarding_screen
-from database import LOCAL_TZ, SalonDB, local_time
+from database import LOCAL_TZ, SalonDB, local_time, service_quote
 from test_stage4 import DummySession, click, edited_texts, incoming
 from test_webapp import BOT_TOKEN, CLIENT, MASTER, client_headers, first_slot, make_init_data
 from webapp import booking_ics, create_app
@@ -242,7 +242,7 @@ async def api_booking(env):
     response = await client.post(
         "/api/booking",
         json={
-            "service_id": service_id, "date": day, "time": start_time,
+            "service_id": service_id, "quote": service_quote(database.get_service(service_id)), "date": day, "time": start_time,
             "name": "Анна", "phone": "+79990000000",
         },
         headers=client_headers(),

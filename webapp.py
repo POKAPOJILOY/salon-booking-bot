@@ -15,7 +15,7 @@ from aiohttp import web
 import config
 import texts
 from client import valid_name, valid_phone
-from database import BOOKING_SERVICE_SELECT, LOCAL_TZ, SalonDB, SlotUnavailable, local_time, utc_now
+from database import BOOKING_SERVICE_SELECT, LOCAL_TZ, SalonDB, SlotUnavailable, QuoteChanged, local_time, utc_now, client_day_allowed, CLIENT_BOOKING_DAYS
 from keyboards import booking_actions
 from notifications import notify_master
 from views import bookings_for_day, compress_free_slots, free_slots_for_day
@@ -483,7 +483,12 @@ function renderConfirm(){
  function row(k,v){const r=el('div','row');r.appendChild(el('span','k',k));r.appendChild(el('span','v',v));card.appendChild(r)}
  row('Услуга',S.service.name);
  row('Дата',S.dayLabel||'');
- row('Время',S.slot?S.slot.time:'');
+ if(S.slot&&S.slot.time){
+  const parts=S.slot.time.split(':').map(Number), totalMinutes=parts[0]*60+parts[1]+S.service.duration_min;
+  const end=String(Math.floor(totalMinutes/60)%24).padStart(2,'0')+':'+String(totalMinutes%60).padStart(2,'0');
+  row('Время',S.slot.time+'–'+end);
+ }
+ row('Длительность',S.service.duration_min+' мин');
  if(MASTER.address)row('Адрес',MASTER.address);
  if(MASTER.directions)row('Как добраться',MASTER.directions);
  const total=el('div','row total');total.appendChild(el('span','k','Стоимость'));
@@ -499,13 +504,18 @@ function renderConfirm(){
   err.textContent='';
   if(!name.value.trim()||!phone.value.trim()){err.textContent='Заполните имя и телефон.';return}
   if(S.busy)return;S.busy=true;cta.disabled=true;cta.textContent='Записываем…';
-  const body={service_id:S.service.id,invite_token:S.invite||undefined,name:name.value,phone:phone.value};
+  const body={service_id:S.service.id,invite_token:S.invite||undefined,name:name.value,phone:phone.value,
+   quote:[S.service.name,S.service.price,S.service.duration_min]};
   if(S.slot&&S.slot.start){body.start=S.slot.start}else{body.date=S.day;body.time=S.slot.time}
   try{
    const data=await api('/api/booking',{method:'POST',body:JSON.stringify(body)});
    S.booking=data.booking;S.step='success';render();
   }catch(e){
-   if(e.code==='slot_taken'){
+   if(e.code==='quote_changed'){
+    S.busy=false;S.service=null;S.slot=null;S.day=null;
+    try{await startClient();alertInline('Условия услуги изменились — выберите услугу и время заново.')}
+    catch(e2){loadError(e2.message,startClient)}
+   }else if(e.code==='slot_taken'){
     S.slot=null;S.busy=false;
     if(S.invite&&!S.day){
      try{S.info=await api('/api/invite?token='+encodeURIComponent(S.invite));S.step=S.info.windows.length?'windows':'nowindows';render()}
@@ -1252,6 +1262,8 @@ async def auth_middleware(request: web.Request, handler):
     user = validate_init_data(init_data, request.app[BOT_TOKEN_KEY])
     if not user or not user.get("id"):
         return web.json_response({"error": "Недействительные данные Telegram"}, status=401)
+    if config.DEMO_ENABLED and user["id"] != request.app[MASTER_ID_KEY]:
+        return web.json_response({"error": "Демо доступно только мастеру"}, status=403)
     if (request.path == "/api/day" or request.path.startswith("/api/day/")) and user["id"] != request.app[MASTER_ID_KEY]:
         return web.json_response({"error": "Этот раздел доступен только мастеру"}, status=403)
     request[TG_USER_KEY] = user
@@ -1314,11 +1326,11 @@ ul{{padding-left:20px;margin:6px 0}}a{{color:var(--accent)}}
 <li>технические данные работы бота, необходимые для записи и напоминаний.</li>
 </ul>
 <h2>Зачем</h2>
-<p>Только для записи к мастеру, подтверждения, напоминаний о визите, переноса или отмены записи и повторного приглашения. Данные не продаются и не передаются третьим лицам, кроме случаев, предусмотренных законом.</p>
+<p>Только для записи к мастеру, подтверждения, напоминаний о визите, переноса или отмены записи и повторного приглашения. Данные доступны мастеру; для работы бота используются Telegram и выбранный мастером хостинг.</p>
 <h2>Сколько хранятся</h2>
-<p>До удаления по вашему запросу или до прекращения работы бота. Мастер может удалить устаревшие данные.</p>
+<p>До удаления по вашему запросу или до прекращения работы бота. Резервные копии базы могут сохранять данные до ротации (по умолчанию до 10 ежедневных копий), а сообщения об отдельных записях — оставаться в Telegram. Для уточнения срока хранения выгруженных копий и сообщений обратитесь к мастеру.</p>
 <h2>Ваши права</h2>
-<p>Вы можете удалить свои данные прямо в боте командой <b>/delete_data</b> или обратившись к мастеру. После удаления активные записи отменяются, история стирается без возможности восстановления.</p>
+<p>Вы можете удалить свои данные прямо в боте командой <b>/delete_data</b> или обратившись к мастеру. Команда удаляет профиль и записи, принадлежащие вашему Telegram ID, из рабочей базы. Ручные записи с указанным номером телефона проверяются мастером отдельно, чтобы не удалить чужие данные. Восстановление старых резервных копий и удаление сообщений в Telegram требуют отдельного контроля мастера.</p>
 {contact_block}
 <p class="muted">Продолжая запись, вы соглашаетесь с обработкой перечисленных данных.</p>
 </div>
@@ -1357,7 +1369,7 @@ def _query_int(request: web.Request, name: str) -> int:
 async def days_list(request: web.Request) -> web.Response:
     db: SalonDB = request.app[DB_KEY]
     service_id = _query_int(request, "service_id")
-    days = db.available_dates(service_id, days=14)
+    days = db.available_dates(service_id, days=CLIENT_BOOKING_DAYS)
     today = utc_now().astimezone(LOCAL_TZ).date()
     return web.json_response({
         "today": today.isoformat(),
@@ -1372,6 +1384,8 @@ async def slots_list(request: web.Request) -> web.Response:
         day = date.fromisoformat(request.query["date"])
     except (KeyError, ValueError):
         raise web.HTTPBadRequest(text="Некорректная дата")
+    if not client_day_allowed(day):
+        raise web.HTTPBadRequest(text="Запись доступна только на ближайшие 21 день")
     slots = db.available_slots(service_id, day)
     return web.json_response({
         "label": texts.format_day(day),
@@ -1391,8 +1405,11 @@ async def invite_info(request: web.Request) -> web.Response:
         old = None
     if not old or old["status"] != "done" or old["tg_id"] != user["id"]:
         return web.json_response({"error": "Приглашение недействительно"}, status=403)
+    catalog = db.get_service(old["service_id"])
+    # Старый визит неизменен, но предложение новой записи берёт актуальный прайс.
+    offer = catalog if catalog and catalog["is_active"] else None
     windows = []
-    if old["is_active"]:
+    if offer:
         for slot in db.next_slots(old["service_id"], limit=4, days=14):
             local = local_time(slot.isoformat())
             windows.append({
@@ -1411,10 +1428,10 @@ async def invite_info(request: web.Request) -> web.Response:
         }
     return web.json_response({
         "service_id": old["service_id"],
-        "service_name": old["service_name"],
-        "price": old["price"],
-        "duration_min": old["duration_min"],
-        "service_active": bool(old["is_active"]),
+        "service_name": offer["name"] if offer else old["service_name"],
+        "price": offer["price"] if offer else old["price"],
+        "duration_min": offer["duration_min"] if offer else old["duration_min"],
+        "service_active": bool(offer),
         "windows": windows,
         "active_booking": active_booking,
         "name": old["client_name"],
@@ -1465,12 +1482,22 @@ async def booking_create(request: web.Request) -> web.Response:
         return web.json_response({"error": texts.INVALID_NAME}, status=400)
     if not valid_phone(phone):
         return web.json_response({"error": texts.INVALID_PHONE}, status=400)
+    quote = data.get("quote")
+    # Старые страницы без явного подтверждения актуального прайса не бронируют.
+    # Требуем новое подтверждение и проверяем снимок в той же транзакции.
+    if not isinstance(quote, list) or len(quote) != 3:
+        return web.json_response({"error": "Обновите приложение и проверьте условия новой записи.", "code": "quote_changed"}, status=409)
+    if not client_day_allowed(start.astimezone(LOCAL_TZ).date()):
+        return web.json_response({"error": "Запись доступна только на ближайшие 21 день"}, status=400)
     # Клиент и бронь — одна транзакция: при занятом слоте профиль не изменяется.
     try:
         booking_id = db.create_client_with_booking(
             user["id"], name, phone, service_id, start,
-            source=source, reinvited_from_id=reinvited_from_id,
+            source=source, reinvited_from_id=reinvited_from_id, expected_quote=quote,
+            demo=config.DEMO_ENABLED,
         )
+    except QuoteChanged as exc:
+        return web.json_response({"error": str(exc), "code": "quote_changed"}, status=409)
     except SlotUnavailable:
         return web.json_response({"error": texts.SLOT_TAKEN, "code": "slot_taken"}, status=409)
     except ValueError:
@@ -1581,7 +1608,7 @@ async def my_reschedule_info(request: web.Request) -> web.Response:
     if not booking:
         return web.json_response({"error": texts.BOOKING_NOT_FOUND}, status=404)
     days = db.available_dates(
-        booking["service_id"], days=14,
+        booking["service_id"], days=CLIENT_BOOKING_DAYS,
         duration_min=booking["duration_min"],
         exclude_booking_id=booking["id"],
         allow_inactive_service=True,
@@ -1603,6 +1630,8 @@ async def my_reschedule_slots(request: web.Request) -> web.Response:
         day = date.fromisoformat(request.query["date"])
     except (KeyError, ValueError):
         raise web.HTTPBadRequest(text="Некорректная дата")
+    if not client_day_allowed(day):
+        raise web.HTTPBadRequest(text="Перенос доступен только на ближайшие 21 день")
     slots = db.available_slots(
         booking["service_id"], day,
         duration_min=booking["duration_min"],
@@ -1636,6 +1665,8 @@ async def my_reschedule(request: web.Request) -> web.Response:
     booking = _owned_active_booking(db, user["id"], booking_id)
     if not booking:
         return web.json_response({"error": texts.BOOKING_NOT_FOUND}, status=404)
+    if not client_day_allowed(start.astimezone(LOCAL_TZ).date()):
+        return web.json_response({"error": "Перенос доступен только на ближайшие 21 день"}, status=400)
     try:
         new_id = db.reschedule_booking(booking["id"], start)
     except SlotUnavailable:
@@ -1824,8 +1855,8 @@ def master_day_payload(db: SalonDB, day: date, now: datetime | None = None) -> d
     return {
         "date": day.isoformat(),
         "title": texts.day_title(day, today).removeprefix("📅 "),
-        "summary": texts.day_summary(len(bookings), len(free_slots)),
-        "revenue": f"Выручка по записи: {texts.money(sum(row['price'] for row in bookings))}",
+        "summary": texts.day_summary(len(bookings), sum(item["type"] == "free" for item in items)),
+        "revenue": f"Стоимость записей: {texts.money(sum(row['price'] for row in bookings))}",
         "closed": closed,
         "items": items,
         "today": today.isoformat(),

@@ -41,14 +41,14 @@ CLIENT_PRIVACY_HINT = "Политика конфиденциальности —
 PRIVACY_TITLE = "Политика конфиденциальности"
 DELETE_DATA_QUESTION = (
     "Удалить ваши данные из бота?\n\n"
-    "Будут удалены имя, телефон, история записей и активные записи. "
-    "Действие необратимо."
+    "Будут удалены данные и записи вашего Telegram-профиля в рабочей базе. "
+    "Ручные записи, резервные копии и сообщения Telegram проверяются мастером отдельно."
 )
 DELETE_DATA_YES = "Да, удалить мои данные"
 DELETE_DATA_NO = "Отмена"
-DELETE_DATA_DONE = "Ваши данные удалены. Спасибо, что пользовались ботом!"
+DELETE_DATA_DONE = "Данные Telegram-профиля удалены из рабочей базы. Ручные записи и другие копии можно уточнить у мастера."
 DELETE_DATA_CANCELLED = "Удаление отменено — данные на месте."
-DELETE_DATA_EMPTY = "Сохранённых данных о вас не найдено."
+DELETE_DATA_EMPTY = "Данных вашего Telegram-профиля не найдено. Ручные записи можно уточнить у мастера."
 CHOOSE_SERVICE = "Выберите услугу:"
 CHOOSE_DATE = "Выберите дату:"
 CHOOSE_TIME = "Выберите свободное время:"
@@ -136,6 +136,7 @@ def confirm_card(data, service) -> str:
     return (
         f"<b>{esc_short(service['name'], 60)}</b>\n"
         f"{format_day_short(start.date())} · {start:%H:%M}–{end:%H:%M}\n"
+        f"Длительность: {service['duration_min']} мин\n"
         f"{money(service['price'])}\n"
         f"Имя: {esc_short(data['name'], 60)}\n"
         f"Телефон: {esc_short(data['phone'], 30)}"
@@ -462,7 +463,7 @@ def day_summary(booking_count: int, free_count: int, revenue: int = 0) -> str:
     free_word = plural(free_count, "окно", "окна", "окон")
     line = f"{booking_count} {booking_word} · {free_count} {free_word}"
     if revenue:
-        line += f" · {money(revenue)}"
+        line += f" · стоимость записей {money(revenue)}"
     return line
 
 
